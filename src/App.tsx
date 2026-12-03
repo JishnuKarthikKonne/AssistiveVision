@@ -47,7 +47,7 @@ import {
   saveEmergencyPhone,
 } from './services/emergencyService';
 import {
-  getSavedContacts,
+  getAllContacts,
   recognizeFaces,
 } from './services/faceRecognitionService';
 import {
@@ -77,6 +77,7 @@ import {
   describeLocationWithGps,
   describeScene,
   identifyColorAndOutfit,
+  identifyPersonWithGemini,
   readTextAndCurrency,
   resolveApiKey,
   saveApiKey,
@@ -188,9 +189,19 @@ export function App() {
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [contactsModalOpen, setContactsModalOpen] = useState(false);
-  const [savedContactsCount, setSavedContactsCount] = useState<number>(
-    () => getSavedContacts().length,
-  );
+  const [savedContactsCount, setSavedContactsCount] = useState<number>(0);
+  const savedContactsCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    savedContactsCountRef.current = savedContactsCount;
+  }, [savedContactsCount]);
+
+  useEffect(() => {
+    void getAllContacts().then((list) => {
+      setSavedContactsCount(list.length);
+      savedContactsCountRef.current = list.length;
+    });
+  }, []);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [caption, setCaption] = useState<CaptionState | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
@@ -389,7 +400,7 @@ export function App() {
 
               if (
                 hasDetectedPerson &&
-                getSavedContacts().length > 0 &&
+                savedContactsCountRef.current > 0 &&
                 !faceCheckInFlightRef.current
               ) {
                 faceCheckInFlightRef.current = true;
@@ -409,10 +420,13 @@ export function App() {
                         match.direction,
                         langNow,
                       );
+                      const nameWithRel = match.relationship
+                        ? `${match.name} (${match.relationship})`
+                        : match.name;
                       const personalized = formatTemplate(
                         getTranslations(langNow).announcements
                           .personDirectionTemplate,
-                        { name: match.name, direction: dirLocalized },
+                        { name: nameWithRel, direction: dirLocalized },
                       );
                       setGuidance(personalized);
                     }
@@ -1131,6 +1145,7 @@ export function App() {
     void speechService.unlockAll();
     const activeLang = languageRef.current;
     const tr = getTranslations(activeLang);
+    const ftNow = getFeatureTranslations(activeLang);
     soundService.playScanStart();
     speechService.vibrate(HAPTIC_PATTERNS.SCAN);
 
@@ -1153,53 +1168,103 @@ export function App() {
       return;
     }
 
+    let offlineMatchMsg: string | null = null;
     try {
       const match = await recognizeFaces(videoEl);
       if (match) {
         const dirLocalized = translateFaceDirection(match.direction, activeLang);
-        const msg = formatTemplate(tr.announcements.personDirectionTemplate, {
-          name: match.name,
+        const nameWithRel = match.relationship
+          ? `${match.name} (${match.relationship})`
+          : match.name;
+        offlineMatchMsg = formatTemplate(tr.announcements.personDirectionTemplate, {
+          name: nameWithRel,
           direction: dirLocalized,
-        });
-        lastResultRef.current = msg;
-        setCaption({
-          title: tr.captions.recognizedPersonTitle,
-          text: msg,
-          kind: 'result',
-        });
-        soundService.playSuccess();
-        speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
-        speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
-          source: 'AI_ASSISTANT',
-          replaceNormal: true,
-        });
-      } else {
-        const msg = tr.announcements.noSavedContactsInFront;
-        lastResultRef.current = msg;
-        setCaption({
-          title: tr.captions.faceRecTitle,
-          text: msg,
-          kind: 'result',
-        });
-        soundService.playAlert();
-        speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
-          source: 'AI_ASSISTANT',
-          replaceNormal: true,
         });
       }
     } catch {
-      const msg = tr.announcements.faceRecError;
+      // Continue to Gemini verification if available.
+    }
+
+    const canVerifyWithGemini =
+      typeof navigator !== 'undefined' &&
+      navigator.onLine &&
+      Boolean(resolveApiKey()) &&
+      savedContactsCountRef.current > 0;
+
+    if (canVerifyWithGemini) {
+      const liveFrame = cameraRef.current?.captureFrame();
+      if (liveFrame) {
+        setCaption({
+          title: tr.captions.faceRecTitle,
+          text: offlineMatchMsg ?? ftNow.contactsUpgrade.verifyingOnline,
+          kind: 'loading',
+        });
+
+        try {
+          const geminiText = await identifyPersonWithGemini(liveFrame, activeLang);
+          if (geminiText) {
+            lastResultRef.current = geminiText;
+            setScanHistory(
+              addScanHistoryEntry({
+                mode: tr.captions.recognizedPersonTitle,
+                text: geminiText,
+                language: activeLang,
+              }),
+            );
+            setCaption({
+              title: tr.captions.recognizedPersonTitle,
+              text: geminiText,
+              kind: 'result',
+            });
+            soundService.playSuccess();
+            speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+            speechService.speak(geminiText, PRIORITY.NORMAL, activeLang, {
+              source: 'AI_ASSISTANT',
+              replaceNormal: true,
+            });
+            return;
+          }
+        } catch {
+          // Gracefully fall back to offline MediaPipe match below if online check fails.
+        }
+      }
+    }
+
+    if (offlineMatchMsg) {
+      lastResultRef.current = offlineMatchMsg;
+      setScanHistory(
+        addScanHistoryEntry({
+          mode: tr.captions.recognizedPersonTitle,
+          text: offlineMatchMsg,
+          language: activeLang,
+        }),
+      );
       setCaption({
-        title: tr.captions.faceRecTitle,
-        text: msg,
-        kind: 'error',
+        title: tr.captions.recognizedPersonTitle,
+        text: offlineMatchMsg,
+        kind: 'result',
       });
-      soundService.playAlert();
-      speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+      soundService.playSuccess();
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+      speechService.speak(offlineMatchMsg, PRIORITY.NORMAL, activeLang, {
         source: 'AI_ASSISTANT',
         replaceNormal: true,
       });
+      return;
     }
+
+    const msg = tr.announcements.noSavedContactsInFront;
+    lastResultRef.current = msg;
+    setCaption({
+      title: tr.captions.faceRecTitle,
+      text: msg,
+      kind: 'result',
+    });
+    soundService.playAlert();
+    speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+      source: 'AI_ASSISTANT',
+      replaceNormal: true,
+    });
   }, []);
 
   const handleRepeatLast = useCallback(() => {

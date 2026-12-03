@@ -15,6 +15,7 @@ import {
   type LanguageCode,
 } from '../config/appConfig';
 import type { GpsCoordinates } from './emergencyService';
+import { getAllContacts } from './contactDbService';
 
 const PRECISION_CHAIN: readonly string[] = [
   GEMINI_PRECISION_MODEL,
@@ -564,6 +565,61 @@ export async function answerVisualQuestion(
   });
 
   const { text } = await generateWithFallback(apiKey, FAST_CHAIN, parts, {
+    systemInstruction: systemPrompt,
+    temperature: 0.2,
+  });
+
+  return text;
+}
+
+export async function identifyPersonWithGemini(
+  liveFrameBase64: string,
+  languageCode: string,
+): Promise<string | null> {
+  const apiKey = resolveApiKey();
+  if (!apiKey) {
+    throw new Error('NO_API_KEY');
+  }
+
+  const allContacts = await getAllContacts();
+  const referenceContacts = allContacts
+    .filter((c) => c.consentGranted && tryStripBase64(c.photoBase64) !== null)
+    .slice(0, 6);
+
+  if (referenceContacts.length === 0) {
+    return null;
+  }
+
+  const cleanLive = stripBase64DataPrefix(liveFrameBase64);
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
+
+  const systemPrompt = [
+    `You are an assistive face recognition assistant helping a blind user identify saved family or friends.`,
+    scriptRule,
+    `Respond in 1 crisp natural spoken sentence without filler openings like "Based on the images" or "The photo shows".`,
+    `Compare the person(s) in the Live camera frame against each labeled Reference photo carefully (matching facial structure, glasses, hair, or distinctive features).`,
+    `If one or more saved contacts match a person visible in the Live frame, state their name, relationship if provided, and position in frame (left, center, or right).`,
+    `If no person in the Live frame confidently matches any saved Reference photo, clearly state in ${targetLang} that none of the saved contacts appear in front of the user.`,
+  ].join('\n');
+
+  const parts: Part[] = [
+    { text: 'Live camera frame:' },
+    { inlineData: { mimeType: 'image/jpeg', data: cleanLive } },
+  ];
+
+  referenceContacts.forEach((contact, idx) => {
+    const cleanRef = tryStripBase64(contact.photoBase64);
+    if (!cleanRef) return;
+    const relLabel = contact.relationship ? ` (${contact.relationship})` : '';
+    parts.push({ text: `Reference ${idx + 1}: ${contact.name}${relLabel}` });
+    parts.push({ inlineData: { mimeType: 'image/jpeg', data: cleanRef } });
+  });
+
+  parts.push({
+    text: `Identify whether any labeled Reference person is visible in the Live camera frame and state their left/center/right position in ${targetLang}.`,
+  });
+
+  const { text } = await generateWithFallback(apiKey, PRECISION_CHAIN, parts, {
     systemInstruction: systemPrompt,
     temperature: 0.2,
   });

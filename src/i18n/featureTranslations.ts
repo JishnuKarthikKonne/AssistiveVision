@@ -80,6 +80,19 @@ export interface FeatureTranslations {
     copied: string;
     clearHistory: string;
   };
+  contactsUpgrade: {
+    relationshipLabel: string;
+    relationshipPlaceholder: string;
+    chooseGalleryPhoto: string;
+    exportBackup: string;
+    importBackup: string;
+    exportedSuccessTemplate: string;
+    importedSuccessTemplate: string;
+    importFailed: string;
+    verifyingOnline: string;
+    consentDbBadge: string;
+    defaultRelationship: string;
+  };
 }
 
 export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
@@ -166,6 +179,19 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       copied: 'Copied',
       clearHistory: 'Clear',
     },
+    contactsUpgrade: {
+      relationshipLabel: 'Relationship (optional)',
+      relationshipPlaceholder: 'e.g. Mom, Friend, Doctor',
+      chooseGalleryPhoto: 'Choose Photo from Gallery',
+      exportBackup: 'Export Backup',
+      importBackup: 'Import Backup',
+      exportedSuccessTemplate: 'Exported {count} contact(s) backup JSON.',
+      importedSuccessTemplate: 'Imported backup ({count} contact(s) total).',
+      importFailed: 'Invalid contact backup file.',
+      verifyingOnline: 'Checking saved faces…',
+      consentDbBadge: 'Consent granted • IndexedDB',
+      defaultRelationship: 'Saved Contact',
+    },
   },
 
   'hi-IN': {
@@ -250,6 +276,19 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       copy: 'कॉपी',
       copied: 'कॉपी हुआ',
       clearHistory: 'साफ़ करें',
+    },
+    contactsUpgrade: {
+      relationshipLabel: 'रिश्ता (वैकल्पिक)',
+      relationshipPlaceholder: 'जैसे माँ, दोस्त, डॉक्टर',
+      chooseGalleryPhoto: 'गैलरी से फ़ोटो चुनें',
+      exportBackup: 'बैकअप एक्सपोर्ट करें',
+      importBackup: 'बैकअप इम्पोर्ट करें',
+      exportedSuccessTemplate: '{count} संपर्क का बैकअप JSON एक्सपोर्ट हुआ।',
+      importedSuccessTemplate: 'बैकअप इम्पोर्ट हुआ (कुल {count} संपर्क)।',
+      importFailed: 'अमान्य संपर्क बैकअप फ़ाइल।',
+      verifyingOnline: 'सहेजे गए चेहरे जाँचे जा रहे हैं…',
+      consentDbBadge: 'सहमति प्राप्त • IndexedDB',
+      defaultRelationship: 'सहेजा गया संपर्क',
     },
   },
 
@@ -336,6 +375,19 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       copied: 'நகலெடுக்கப்பட்டது',
       clearHistory: 'அழி',
     },
+    contactsUpgrade: {
+      relationshipLabel: 'உறவு (விருப்பமானது)',
+      relationshipPlaceholder: 'எ.கா. அம்மா, நண்பர், மருத்துவர்',
+      chooseGalleryPhoto: 'கேலரியில் இருந்து படம் தேர்வு செய்',
+      exportBackup: 'பேக்கப் ஏற்றுமதி',
+      importBackup: 'பேக்கப் இறக்குமதி',
+      exportedSuccessTemplate: '{count} தொடர்பு பேக்கப் JSON ஏற்றுமதியானது.',
+      importedSuccessTemplate: 'பேக்கப் இறக்குமதியானது (மொத்தம் {count}).',
+      importFailed: 'தவறான தொடர்பு பேக்கப் கோப்பு.',
+      verifyingOnline: 'சேமித்த முகங்களைச் சரிபார்க்கிறது…',
+      consentDbBadge: 'சம்மதம் பெற்றது • IndexedDB',
+      defaultRelationship: 'சேமித்த நபர்',
+    },
   },
 
   'te-IN': {
@@ -420,6 +472,19 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       copy: 'కాపీ',
       copied: 'కాపీ అయింది',
       clearHistory: 'క్లియర్',
+    },
+    contactsUpgrade: {
+      relationshipLabel: 'సంబంధం (ఐచ్ఛికం)',
+      relationshipPlaceholder: 'ఉదా. అమ్మ, స్నేహితుడు, డాక్టర్',
+      chooseGalleryPhoto: 'గ్యాలరీ నుండి ఫోటో ఎంచుకోండి',
+      exportBackup: 'బ్యాకప్ ఎగుమతి',
+      importBackup: 'బ్యాకప్ దిగుమతి',
+      exportedSuccessTemplate: '{count} పరిచయాల బ్యాకప్ JSON ఎగుమతి అయింది.',
+      importedSuccessTemplate: 'బ్యాకప్ దిగుమతి అయింది (మొత్తం {count}).',
+      importFailed: 'చెల్లని పరిచయాల బ్యాకప్ ఫైల్.',
+      verifyingOnline: 'సేవ్ చేసిన ముఖాలను తనిఖీ చేస్తోంది…',
+      consentDbBadge: 'అనుమతి ఉంది • IndexedDB',
+      defaultRelationship: 'సేవ్ చేసిన పరిచయం',
     },
   },
 
@@ -506,6 +571,19 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       copied: 'ಕಾಪಿಯಾಗಿದೆ',
       clearHistory: 'ತೆರವು',
     },
+    contactsUpgrade: {
+      relationshipLabel: 'ಸಂಬಂಧ (ಐಚ್ಛಿಕ)',
+      relationshipPlaceholder: 'ಉದಾ. ಅಮ್ಮ, ಸ್ನೇಹಿತ, ವೈದ್ಯರು',
+      chooseGalleryPhoto: 'ಗ್ಯಾಲರಿಯಿಂದ ಫೋಟೋ ಆಯ್ಕೆಮಾಡಿ',
+      exportBackup: 'ಬ್ಯಾಕಪ್ ರಫ್ತು',
+      importBackup: 'ಬ್ಯಾಕಪ್ ಆಮದು',
+      exportedSuccessTemplate: '{count} ಸಂಪರ್ಕಗಳ ಬ್ಯಾಕಪ್ JSON ರಫ್ತಾಗಿದೆ.',
+      importedSuccessTemplate: 'ಬ್ಯಾಕಪ್ ಆಮದಾಗಿದೆ (ಒಟ್ಟು {count} ಸಂಪರ್ಕಗಳು).',
+      importFailed: 'ಅಮಾನ್ಯ ಸಂಪರ್ಕ ಬ್ಯಾಕಪ್ ಫೈಲ್.',
+      verifyingOnline: 'ಉಳಿಸಿದ ಮುಖಗಳನ್ನು ಪರಿಶೀಲಿಸುತ್ತಿದೆ…',
+      consentDbBadge: 'ಸಮ್ಮತಿ ನೀಡಲಾಗಿದೆ • IndexedDB',
+      defaultRelationship: 'ಉಳಿಸಿದ ಸಂಪರ್ಕ',
+    },
   },
 
   'ml-IN': {
@@ -590,6 +668,19 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       copy: 'കോപ്പി',
       copied: 'കോപ്പി ചെയ്തു',
       clearHistory: 'മായ്ക്കുക',
+    },
+    contactsUpgrade: {
+      relationshipLabel: 'ബന്ധം (ഓപ്ഷണൽ)',
+      relationshipPlaceholder: 'ഉദാ. അമ്മ, സുഹൃത്ത്, ഡോക്ടർ',
+      chooseGalleryPhoto: 'ഗാലറിയിൽ നിന്ന് ഫോട്ടോ തിരഞ്ഞെടുക്കുക',
+      exportBackup: 'ബാക്കപ്പ് എക്സ്പോർട്ട്',
+      importBackup: 'ബാക്കപ്പ് ഇംപോർട്ട്',
+      exportedSuccessTemplate: '{count} കോൺടാക്റ്റുകളുടെ ബാക്കപ്പ് JSON എക്സ്പോർട്ട് ചെയ്തു.',
+      importedSuccessTemplate: 'ബാക്കപ്പ് ഇംപോർട്ട് ചെയ്തു (ആകെ {count}).',
+      importFailed: 'അസാധുവായ കോൺടാക്റ്റ് ബാക്കപ്പ് ഫയൽ.',
+      verifyingOnline: 'സേവ് ചെയ്ത മുഖങ്ങൾ പരിശോധിക്കുന്നു…',
+      consentDbBadge: 'സമ്മതം നൽകി • IndexedDB',
+      defaultRelationship: 'സേവ് ചെയ്തയാൾ',
     },
   },
 };
