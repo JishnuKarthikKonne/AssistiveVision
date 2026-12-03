@@ -140,6 +140,11 @@ export interface FeatureTranslations {
     granted: string;
     needed: string;
     dispatchedAnnouncement: string;
+    smsSentStatus: string;
+    callPlacedStatus: string;
+    dialerFallbackStatus: string;
+    whatsappLaunchedStatus: string;
+    whatsappFailedStatus: string;
   };
 }
 
@@ -288,6 +293,11 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       needed: 'CHECK',
       dispatchedAnnouncement:
         'Emergency SOS triggered with background SMS, WhatsApp, and direct call.',
+      smsSentStatus: 'Background SMS sent',
+      callPlacedStatus: 'direct call placed',
+      dialerFallbackStatus: 'phone permission requested and dialer opened',
+      whatsappLaunchedStatus: 'WhatsApp emergency message opened',
+      whatsappFailedStatus: 'Could not open WhatsApp emergency message',
     },
   },
 
@@ -435,6 +445,11 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       needed: 'जाँचें',
       dispatchedAnnouncement:
         'बैकग्राउंड SMS, WhatsApp और सीधी कॉल के साथ आपातकालीन SOS शुरू किया गया।',
+      smsSentStatus: 'बैकग्राउंड SMS भेजा गया',
+      callPlacedStatus: 'सीधी कॉल लगाई गई',
+      dialerFallbackStatus: 'कॉल अनुमति माँगी गई और डायलर खोला गया',
+      whatsappLaunchedStatus: 'WhatsApp आपातकालीन संदेश खोला गया',
+      whatsappFailedStatus: 'WhatsApp आपातकालीन संदेश नहीं खुल सका',
     },
   },
 
@@ -582,6 +597,11 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       needed: 'பார்க்க',
       dispatchedAnnouncement:
         'பின்னணி SMS, WhatsApp மற்றும் நேரடி அழைப்புடன் அவசர SOS அனுப்பப்பட்டது.',
+      smsSentStatus: 'பின்னணி SMS அனுப்பப்பட்டது',
+      callPlacedStatus: 'நேரடி அழைப்பு இணைக்கப்பட்டது',
+      dialerFallbackStatus: 'அழைப்பு அனுமதி கேட்கப்பட்டு டயலர் திறக்கப்பட்டது',
+      whatsappLaunchedStatus: 'WhatsApp அவசர செய்தி திறக்கப்பட்டது',
+      whatsappFailedStatus: 'WhatsApp அவசர செய்தியைத் திறக்க முடியவில்லை',
     },
   },
 
@@ -729,6 +749,11 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       needed: 'తనిఖీ',
       dispatchedAnnouncement:
         'బ్యాక్‌గ్రౌండ్ SMS, WhatsApp మరియు నేరుగా కాల్‌తో అత్యవసర SOS ప్రారంభించబడింది.',
+      smsSentStatus: 'బ్యాక్‌గ్రౌండ్ SMS పంపబడింది',
+      callPlacedStatus: 'నేరుగా కాల్ చేయబడింది',
+      dialerFallbackStatus: 'కాల్ అనుమతి అడిగి డయలర్ తెరవబడింది',
+      whatsappLaunchedStatus: 'WhatsApp అత్యవసర సందేశం తెరవబడింది',
+      whatsappFailedStatus: 'WhatsApp అత్యవసర సందేశం తెరవలేకపోయాము',
     },
   },
 
@@ -876,6 +901,11 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       needed: 'ಪರಿಶೀಲಿಸಿ',
       dispatchedAnnouncement:
         'ಹಿನ್ನೆಲೆ SMS, WhatsApp ಮತ್ತು ನೇರ ಕರೆಯೊಂದಿಗೆ ತುರ್ತು SOS ಕಳುಹಿಸಲಾಗಿದೆ.',
+      smsSentStatus: 'ಹಿನ್ನೆಲೆ SMS ಕಳುಹಿಸಲಾಗಿದೆ',
+      callPlacedStatus: 'ನೇರ ಕರೆ ಮಾಡಲಾಗಿದೆ',
+      dialerFallbackStatus: 'ಕರೆ ಅನುಮತಿ ಕೇಳಿ ಡಯಲರ್ ತೆರೆಯಲಾಗಿದೆ',
+      whatsappLaunchedStatus: 'WhatsApp ತುರ್ತು ಸಂದೇಶ ತೆರೆಯಲಾಗಿದೆ',
+      whatsappFailedStatus: 'WhatsApp ತುರ್ತು ಸಂದೇಶ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ',
     },
   },
 
@@ -1023,6 +1053,11 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       needed: 'പരിശോധിക്കുക',
       dispatchedAnnouncement:
         'പശ്ചാത്തല SMS, WhatsApp, നേരിട്ടുള്ള കോൾ എന്നിവയുമായി അടിയന്തര SOS ആരംഭിച്ചു.',
+      smsSentStatus: 'പശ്ചാത്തല SMS അയച്ചു',
+      callPlacedStatus: 'നേരിട്ടുള്ള കോൾ വിളിച്ചു',
+      dialerFallbackStatus: 'കോൾ അനുമതി ചോദിച്ച് ഡയലർ തുറന്നു',
+      whatsappLaunchedStatus: 'WhatsApp അടിയന്തര സന്ദേശം തുറന്നു',
+      whatsappFailedStatus: 'WhatsApp അടിയന്തര സന്ദേശം തുറക്കാനായില്ല',
     },
   },
 };

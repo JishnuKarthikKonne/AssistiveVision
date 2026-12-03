@@ -8,8 +8,6 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.telephony.SmsManager;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
@@ -168,17 +166,58 @@ public class MainActivity extends BridgeActivity {
             getPermissionStatus(call);
         }
 
+        private String normalizeEmergencyPhone(String rawPhone) {
+            if (rawPhone == null) {
+                return "";
+            }
+            String trimmed = rawPhone.trim();
+            if (trimmed.isEmpty()) {
+                return "";
+            }
+            boolean hasPlus = trimmed.startsWith("+");
+            String digitsOnly = trimmed.replaceAll("[^\\d]", "");
+            if (digitsOnly.isEmpty()) {
+                return "";
+            }
+            if (!hasPlus && digitsOnly.length() == 10) {
+                return "+91" + digitsOnly;
+            }
+            return hasPlus ? ("+" + digitsOnly) : digitsOnly;
+        }
+
+        private SmsManager resolveSmsManager(Context ctx) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SmsManager serviceManager = ctx.getSystemService(SmsManager.class);
+                if (serviceManager != null) {
+                    return serviceManager;
+                }
+            }
+            return SmsManager.getDefault();
+        }
+
+        private Uri buildWhatsappUri(String cleanPhone, String body) {
+            String digitsOnly = cleanPhone.replaceAll("[^\\d]", "");
+            if (!digitsOnly.isEmpty()) {
+                return Uri.parse(
+                    "https://api.whatsapp.com/send?phone=" +
+                    digitsOnly +
+                    "&text=" +
+                    Uri.encode(body)
+                );
+            }
+            return Uri.parse(
+                "https://api.whatsapp.com/send?text=" + Uri.encode(body)
+            );
+        }
+
         @PluginMethod
         public void executeEmergencySos(PluginCall call) {
-            String rawPhone = call.getString("phone", "");
+            String cleanPhone = normalizeEmergencyPhone(call.getString("phone", ""));
             String message = call.getString("message", "");
             boolean autoCall = Boolean.TRUE.equals(call.getBoolean("autoCall", true));
             boolean autoSms = Boolean.TRUE.equals(call.getBoolean("autoSms", true));
             boolean autoWhatsapp = Boolean.TRUE.equals(call.getBoolean("autoWhatsapp", true));
 
-            String sanitizedPhone = rawPhone != null
-                ? rawPhone.replaceAll("[^\\d+]", "").trim()
-                : "";
             String smsBody = (message != null && !message.trim().isEmpty())
                 ? message.trim()
                 : "EMERGENCY: I need assistance.";
@@ -192,18 +231,17 @@ public class MainActivity extends BridgeActivity {
                 PackageManager.PERMISSION_GRANTED;
 
             boolean smsSent = false;
+            boolean callPlaced = false;
             boolean whatsappLaunched = false;
 
-            // Step 1: Silent Background SMS via SmsManager (bypasses SMS app locks)
-            if (autoSms && sendSmsGranted && !sanitizedPhone.isEmpty()) {
+            // Step 1: Silent Background SMS via SmsManager while still in foreground.
+            if (autoSms && sendSmsGranted && !cleanPhone.isEmpty()) {
                 try {
-                    SmsManager smsManager = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                        ? ctx.getSystemService(SmsManager.class)
-                        : SmsManager.getDefault();
+                    SmsManager smsManager = resolveSmsManager(ctx);
                     if (smsManager != null) {
                         ArrayList<String> parts = smsManager.divideMessage(smsBody);
                         smsManager.sendMultipartTextMessage(
-                            sanitizedPhone,
+                            cleanPhone,
                             null,
                             parts,
                             null,
@@ -216,61 +254,75 @@ public class MainActivity extends BridgeActivity {
                 }
             }
 
-            // Step 2: WhatsApp Deep Link
-            if (autoWhatsapp && !sanitizedPhone.isEmpty()) {
-                String digitsOnly = sanitizedPhone.replaceAll("[^\\d]", "");
-                if (digitsOnly.length() == 10) {
-                    digitsOnly = "91" + digitsOnly;
-                }
-                if (!digitsOnly.isEmpty()) {
-                    Uri waUri = Uri.parse(
-                        "https://api.whatsapp.com/send?phone=" +
-                        digitsOnly +
-                        "&text=" +
-                        Uri.encode(smsBody)
-                    );
-                    whatsappLaunched = launchWhatsAppIntent(ctx, waUri);
-                }
-            }
-
-            boolean shouldPlaceCall =
-                autoCall && callPhoneGranted && !sanitizedPhone.isEmpty();
-
-            if (!shouldPlaceCall) {
-                JSObject ret = new JSObject();
-                ret.put("smsSent", smsSent);
-                ret.put("callPlaced", false);
-                ret.put("whatsappLaunched", whatsappLaunched);
-                call.resolve(ret);
-                return;
-            }
-
-            // Step 3: Direct Voice Call via Intent.ACTION_CALL after 900ms delay
-            final boolean finalSmsSent = smsSent;
-            final boolean finalWaLaunched = whatsappLaunched;
-            new Handler(Looper.getMainLooper()).postDelayed(
-                () -> {
-                    boolean callPlaced = false;
+            // Step 2: Direct Foreground Call immediately (no delay / no BAL restriction).
+            if (autoCall && !cleanPhone.isEmpty()) {
+                if (callPhoneGranted) {
                     try {
                         Intent callIntent = new Intent(
                             Intent.ACTION_CALL,
-                            Uri.parse("tel:" + sanitizedPhone)
+                            Uri.parse("tel:" + cleanPhone)
                         );
                         callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        ctx.startActivity(callIntent);
+                        Context launchCtx = getActivity() != null ? getActivity() : ctx;
+                        launchCtx.startActivity(callIntent);
                         callPlaced = true;
                     } catch (Exception ignored) {
                         callPlaced = false;
                     }
+                } else {
+                    if (getActivity() != null) {
+                        ActivityCompat.requestPermissions(
+                            getActivity(),
+                            new String[] { Manifest.permission.CALL_PHONE },
+                            REQUEST_AV_PERMISSIONS
+                        );
+                    }
+                    try {
+                        Intent dialIntent = new Intent(
+                            Intent.ACTION_DIAL,
+                            Uri.parse("tel:" + cleanPhone)
+                        );
+                        dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        Context launchCtx = getActivity() != null ? getActivity() : ctx;
+                        launchCtx.startActivity(dialIntent);
+                    } catch (Exception ignored) {
+                        // Ignore dialer launch failures.
+                    }
+                }
+            }
 
-                    JSObject ret = new JSObject();
-                    ret.put("smsSent", finalSmsSent);
-                    ret.put("callPlaced", callPlaced);
-                    ret.put("whatsappLaunched", finalWaLaunched);
-                    call.resolve(ret);
-                },
-                900
+            // Step 3: Only auto-launch WhatsApp when autoCall is false so active calls aren't interrupted.
+            if (autoWhatsapp && !autoCall && !cleanPhone.isEmpty()) {
+                whatsappLaunched = launchWhatsAppIntent(
+                    ctx,
+                    buildWhatsappUri(cleanPhone, smsBody)
+                );
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("smsSent", smsSent);
+            ret.put("callPlaced", callPlaced);
+            ret.put("whatsappLaunched", whatsappLaunched);
+            ret.put("callPermissionGranted", callPhoneGranted);
+            call.resolve(ret);
+        }
+
+        @PluginMethod
+        public void openEmergencyWhatsapp(PluginCall call) {
+            String cleanPhone = normalizeEmergencyPhone(call.getString("phone", ""));
+            String message = call.getString("message", "");
+            String smsBody = (message != null && !message.trim().isEmpty())
+                ? message.trim()
+                : "EMERGENCY: I need assistance.";
+
+            boolean whatsappLaunched = launchWhatsAppIntent(
+                getContext(),
+                buildWhatsappUri(cleanPhone, smsBody)
             );
+
+            JSObject ret = new JSObject();
+            ret.put("whatsappLaunched", whatsappLaunched);
+            call.resolve(ret);
         }
 
         private boolean launchWhatsAppIntent(Context ctx, Uri waUri) {

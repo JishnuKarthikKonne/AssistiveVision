@@ -54,6 +54,7 @@ export type VoiceIntent =
   | { type: 'NO_SPECTACLES'; enabled: boolean }
   | { type: 'WHERE_AM_I' }
   | { type: 'EMERGENCY_SOS' }
+  | { type: 'WHATSAPP_EMERGENCY' }
   | { type: 'MEDICINE_EXPIRY' }
   | { type: 'COLOR_OUTFIT' }
   | { type: 'BILL_RECEIPT' }
@@ -294,6 +295,16 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized.includes('turn off flashlight')
   ) {
     return { type: 'TORCH', enabled: false };
+  }
+
+  if (
+    normalized === 'whatsapp emergency' ||
+    normalized === 'emergency whatsapp' ||
+    normalized.includes('whatsapp emergency') ||
+    normalized.includes('emergency whatsapp') ||
+    normalized.includes('whatsapp sos')
+  ) {
+    return { type: 'WHATSAPP_EMERGENCY' };
   }
 
   if (

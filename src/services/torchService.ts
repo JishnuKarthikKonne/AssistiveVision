@@ -69,42 +69,67 @@ class TorchService {
   }
 
   /**
-   * Samples average frame luminance (0-255) from a lightweight 32x24 downscaled canvas.
+   * Samples average frame luminance (0-255) from a lightweight canvas or video source.
+   * Reuses the supplied 320x240 canvas when provided to avoid extra offscreen allocations.
    */
-  public sampleAverageLuminance(video: HTMLVideoElement | null): number | null {
-    if (
-      !video ||
-      video.readyState < 2 ||
-      video.videoWidth <= 0 ||
-      video.videoHeight <= 0
-    ) {
+  public sampleAverageLuminance(
+    source: HTMLVideoElement | HTMLCanvasElement | null,
+  ): number | null {
+    if (!source) {
+      return null;
+    }
+
+    if (source instanceof HTMLVideoElement) {
+      if (
+        source.readyState < 2 ||
+        source.videoWidth <= 0 ||
+        source.videoHeight <= 0
+      ) {
+        return null;
+      }
+    } else if (source.width <= 0 || source.height <= 0) {
       return null;
     }
 
     try {
-      if (!this.sampleCanvas) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 32;
-        canvas.height = 24;
-        this.sampleCanvas = canvas;
+      let targetCanvas: HTMLCanvasElement;
+      if (source instanceof HTMLCanvasElement && source.width <= 320 && source.height <= 240) {
+        targetCanvas = source;
+      } else {
+        if (!this.sampleCanvas) {
+          const canvas = document.createElement('canvas');
+          canvas.width = 32;
+          canvas.height = 24;
+          this.sampleCanvas = canvas;
+        }
+        const drawCtx = this.sampleCanvas.getContext('2d', {
+          willReadFrequently: true,
+        });
+        if (!drawCtx) return null;
+        drawCtx.drawImage(source, 0, 0, 32, 24);
+        targetCanvas = this.sampleCanvas;
       }
 
-      const ctx = this.sampleCanvas.getContext('2d', {
+      const ctx = targetCanvas.getContext('2d', {
         willReadFrequently: true,
       });
       if (!ctx) return null;
 
-      ctx.drawImage(video, 0, 0, 32, 24);
-      const data = ctx.getImageData(0, 0, 32, 24).data;
-      const pixelCount = data.length / 4;
-      if (pixelCount === 0) return null;
+      const data = ctx.getImageData(0, 0, targetCanvas.width, targetCanvas.height).data;
+      const totalPixels = data.length / 4;
+      if (totalPixels === 0) return null;
 
+      // Stride sampling across the 320x240 canvas keeps CPU cost negligible (~1,200 samples).
+      const pixelStep = Math.max(1, Math.floor(totalPixels / 1200));
       let totalLuma = 0;
-      for (let i = 0; i < data.length; i += 4) {
+      let sampleCount = 0;
+      for (let p = 0; p < totalPixels; p += pixelStep) {
+        const i = p * 4;
         totalLuma += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        sampleCount += 1;
       }
 
-      return Math.round(totalLuma / pixelCount);
+      return sampleCount > 0 ? Math.round(totalLuma / sampleCount) : null;
     } catch {
       return null;
     }

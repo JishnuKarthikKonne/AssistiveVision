@@ -267,13 +267,22 @@ class FaceRecognitionService {
     return l2Normalize(combined);
   }
 
-  private detectVideoFaces(video: HTMLVideoElement): Detection[] {
-    if (
-      !this.videoDetector ||
-      video.readyState < 2 ||
-      video.videoWidth === 0 ||
-      video.videoHeight === 0
-    ) {
+  private detectVideoFaces(
+    source: HTMLVideoElement | HTMLCanvasElement,
+  ): Detection[] {
+    if (!this.videoDetector) {
+      return [];
+    }
+
+    if (source instanceof HTMLVideoElement) {
+      if (
+        source.readyState < 2 ||
+        source.videoWidth === 0 ||
+        source.videoHeight === 0
+      ) {
+        return [];
+      }
+    } else if (source.width === 0 || source.height === 0) {
       return [];
     }
 
@@ -282,7 +291,7 @@ class FaceRecognitionService {
       nowMs <= this.lastVideoTimeMs ? this.lastVideoTimeMs + 1 : nowMs;
     this.lastVideoTimeMs = timestampMs;
 
-    const result = this.videoDetector.detectForVideo(video, timestampMs);
+    const result = this.videoDetector.detectForVideo(source, timestampMs);
     return result.detections ?? [];
   }
 
@@ -439,13 +448,21 @@ class FaceRecognitionService {
   }
 
   public async recognizeFaces(
-    videoElement: HTMLVideoElement | null,
+    source: HTMLVideoElement | HTMLCanvasElement | null,
   ): Promise<RecognizedFaceResult | null> {
-    if (
-      !videoElement ||
-      videoElement.readyState < 2 ||
-      videoElement.videoWidth === 0
-    ) {
+    if (!source) {
+      return null;
+    }
+
+    const srcWidth =
+      source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    const srcHeight =
+      source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+
+    if (source instanceof HTMLVideoElement && source.readyState < 2) {
+      return null;
+    }
+    if (srcWidth <= 0 || srcHeight <= 0) {
       return null;
     }
 
@@ -457,7 +474,7 @@ class FaceRecognitionService {
     }
 
     await this.initialize();
-    const detections = this.detectVideoFaces(videoElement);
+    const detections = this.detectVideoFaces(source);
     if (detections.length === 0) {
       return null;
     }
@@ -467,9 +484,9 @@ class FaceRecognitionService {
     for (const det of detections) {
       if (!det.boundingBox) continue;
       const descriptor = this.extractDescriptorFromBox(
-        videoElement,
-        videoElement.videoWidth,
-        videoElement.videoHeight,
+        source,
+        srcWidth,
+        srcHeight,
         det.boundingBox,
       );
       if (!descriptor) continue;
@@ -478,8 +495,7 @@ class FaceRecognitionService {
         0,
         Math.min(
           1,
-          (det.boundingBox.originX + det.boundingBox.width / 2) /
-            videoElement.videoWidth,
+          (det.boundingBox.originX + det.boundingBox.width / 2) / srcWidth,
         ),
       );
       const direction = classifyFaceDirection(centerX);
@@ -549,7 +565,7 @@ export async function enrollContactFromGallery(
 }
 
 export async function recognizeFaces(
-  videoElement: HTMLVideoElement | null,
+  source: HTMLVideoElement | HTMLCanvasElement | null,
 ): Promise<RecognizedFaceResult | null> {
-  return faceRecognitionService.recognizeFaces(videoElement);
+  return faceRecognitionService.recognizeFaces(source);
 }

@@ -22,6 +22,17 @@ allprojects {
         google()
         mavenCentral()
     }
+    configurations.all {
+        resolutionStrategy {
+            force "androidx.core:core:${rootProject.ext.androidxCoreVersion}"
+            force "androidx.core:core-ktx:${rootProject.ext.androidxCoreVersion}"
+            force "androidx.activity:activity:${rootProject.ext.androidxActivityVersion}"
+            force "androidx.activity:activity-ktx:${rootProject.ext.androidxActivityVersion}"
+            force "androidx.fragment:fragment:${rootProject.ext.androidxFragmentVersion}"
+            force "androidx.appcompat:appcompat:${rootProject.ext.androidxAppCompatVersion}"
+            force "androidx.webkit:webkit:${rootProject.ext.androidxWebkitVersion}"
+        }
+    }
 }
 
 task clean(type: Delete) {

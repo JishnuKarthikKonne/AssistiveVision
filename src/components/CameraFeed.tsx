@@ -42,9 +42,16 @@ export interface FrameQualityResult {
   luminance: number;
 }
 
+export interface InferenceFrame {
+  canvas: HTMLCanvasElement;
+  videoWidth: number;
+  videoHeight: number;
+}
+
 export interface CameraFeedHandle {
   switchCamera: () => Promise<CameraInfo>;
   captureFrame: () => string | null;
+  getInferenceFrame: () => InferenceFrame | null;
   analyzeFrameQuality: () => FrameQualityResult;
   getVideoElement: () => HTMLVideoElement | null;
   retryCamera: () => Promise<void>;
@@ -69,6 +76,7 @@ interface CameraFeedProps {
   lanes: Record<Lane, LaneSummary>;
   onCameraChange?: (info: CameraInfo) => void;
   onTorchChange?: (torchOn: boolean) => void;
+  onVisibilityChange?: (active: boolean) => void;
 }
 
 function withTimeout<T>(
@@ -212,6 +220,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       lanes,
       onCameraChange,
       onTorchChange,
+      onVisibilityChange,
     },
     ref,
   ) {
@@ -225,7 +234,15 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const activeStreamRef = useRef<MediaStream | null>(null);
     const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const inferenceCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const qualityCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const isAppVisibleRef = useRef<boolean>(
+      typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+    );
+    const onVisibilityChangeRef = useRef(onVisibilityChange);
+    useEffect(() => {
+      onVisibilityChangeRef.current = onVisibilityChange;
+    }, [onVisibilityChange]);
     const isEffectCancelledRef = useRef<boolean>(false);
     const cameraStatusRef = useRef<CameraStatus>('STARTING');
     const startingRef = useRef<boolean>(false);
@@ -310,14 +327,44 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       [onTorchChange],
     );
 
-    // Sample average frame luminance every 1.5s for automatic low-light torch control.
+    const syncInferenceFrame = useCallback((): InferenceFrame | null => {
+      const video = videoRef.current;
+      if (
+        !video ||
+        video.readyState < 2 ||
+        video.videoWidth <= 0 ||
+        video.videoHeight <= 0
+      ) {
+        return null;
+      }
+
+      let infCanvas = inferenceCanvasRef.current;
+      if (!infCanvas) {
+        infCanvas = document.createElement('canvas');
+        infCanvas.width = 320;
+        infCanvas.height = 240;
+        inferenceCanvasRef.current = infCanvas;
+      }
+
+      const ctx = infCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+
+      ctx.drawImage(video, 0, 0, 320, 240);
+      return {
+        canvas: infCanvas,
+        videoWidth: video.videoWidth,
+        videoHeight: video.videoHeight,
+      };
+    }, []);
+
+    // Sample average frame luminance every 1.5s using the shared 320x240 inference canvas.
     useEffect(() => {
       if (cameraStatus !== 'READY') {
         return;
       }
 
       const evaluateTorch = () => {
-        if (manualTorchOverrideRef.current !== null) {
+        if (!isAppVisibleRef.current || manualTorchOverrideRef.current !== null) {
           return;
         }
 
@@ -329,7 +376,10 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           return;
         }
 
-        const luma = torchService.sampleAverageLuminance(videoRef.current);
+        const frame = syncInferenceFrame();
+        const luma = torchService.sampleAverageLuminance(
+          frame ? frame.canvas : videoRef.current,
+        );
         if (luma === null) return;
 
         if (!torchService.isTorchOn() && luma < TORCH_CONFIG.darkLuminanceThreshold) {
@@ -351,7 +401,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       return () => {
         window.clearInterval(intervalId);
       };
-    }, [applyTorchState, cameraStatus, isScanning, radarActive]);
+    }, [applyTorchState, cameraStatus, isScanning, radarActive, syncInferenceFrame]);
 
     const updateStatus = useCallback(
       (nextStatus: CameraStatus, errorMsg: string | null) => {
@@ -625,9 +675,24 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       };
 
       const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible') {
+        const visible = document.visibilityState === 'visible';
+        isAppVisibleRef.current = visible;
+        onVisibilityChangeRef.current?.(visible);
+        if (visible) {
           maybeAutoRetry();
         }
+      };
+
+      const handleWindowFocus = () => {
+        const visible = document.visibilityState === 'visible';
+        isAppVisibleRef.current = visible;
+        onVisibilityChangeRef.current?.(visible);
+        maybeAutoRetry();
+      };
+
+      const handleWindowBlur = () => {
+        isAppVisibleRef.current = false;
+        onVisibilityChangeRef.current?.(false);
       };
 
       const handleDeviceChange = () => {
@@ -648,7 +713,8 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         });
       };
 
-      window.addEventListener('focus', maybeAutoRetry);
+      window.addEventListener('focus', handleWindowFocus);
+      window.addEventListener('blur', handleWindowBlur);
       window.addEventListener('native-permissions-granted', maybeAutoRetry);
       document.addEventListener('visibilitychange', handleVisibilityChange);
       navigator.mediaDevices?.addEventListener?.(
@@ -659,7 +725,8 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       return () => {
         isCancelled = true;
         isEffectCancelledRef.current = true;
-        window.removeEventListener('focus', maybeAutoRetry);
+        window.removeEventListener('focus', handleWindowFocus);
+        window.removeEventListener('blur', handleWindowBlur);
         window.removeEventListener('native-permissions-granted', maybeAutoRetry);
         document.removeEventListener('visibilitychange', handleVisibilityChange);
         navigator.mediaDevices?.removeEventListener?.(
@@ -779,6 +846,8 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           );
           return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
         },
+
+        getInferenceFrame: () => syncInferenceFrame(),
 
         analyzeFrameQuality: (): FrameQualityResult => {
           const video = videoRef.current;
@@ -901,7 +970,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           return torchService.isTorchOn();
         },
       }),
-      [applyTorchState, refreshDevices, startCameraWithFallback],
+      [applyTorchState, refreshDevices, startCameraWithFallback, syncInferenceFrame],
     );
 
     // Draw high-contrast 3-lane navigation grid and localized bounding boxes aligned with object-cover.

@@ -17,6 +17,7 @@ export interface SosDispatchResult {
   smsSent: boolean;
   callPlaced: boolean;
   whatsappLaunched: boolean;
+  callPermissionGranted: boolean;
   message: string;
 }
 
@@ -37,12 +38,35 @@ interface EmergencyBridgePlugin {
     smsSent: boolean;
     callPlaced: boolean;
     whatsappLaunched: boolean;
+    callPermissionGranted: boolean;
+  }>;
+  openEmergencyWhatsapp(options: {
+    phone: string;
+    message: string;
+  }): Promise<{
+    whatsappLaunched: boolean;
   }>;
   getPermissionStatus(): Promise<SosPermissionStatus>;
   requestSosPermissions(): Promise<SosPermissionStatus>;
 }
 
 const EmergencyBridge = registerPlugin<EmergencyBridgePlugin>('EmergencyBridge');
+
+/**
+ * Normalizes emergency phone numbers: preserves leading '+' and digits,
+ * prefixing '+91' when 10 digits are supplied without a country code.
+ */
+export function normalizeEmergencyPhone(phone: string): string {
+  const trimmed = phone.trim();
+  if (!trimmed) return '';
+  const hasPlus = trimmed.startsWith('+');
+  const digitsOnly = trimmed.replace(/[^\d]/g, '');
+  if (!digitsOnly) return '';
+  if (!hasPlus && digitsOnly.length === 10) {
+    return `+91${digitsOnly}`;
+  }
+  return hasPlus ? `+${digitsOnly}` : digitsOnly;
+}
 
 export function getEmergencyPhone(): string {
   try {
@@ -203,19 +227,22 @@ export async function executeEmergencySosDispatch(
   prefs: SosPreferences = getSosPreferences(),
 ): Promise<SosDispatchResult> {
   const message = buildEmergencyMessage(coords);
-  const sanitizedPhone = phone.replace(/[^\d+]/g, '').trim();
+  const cleanPhone = normalizeEmergencyPhone(phone);
 
   if (Capacitor.isNativePlatform()) {
     try {
       const nativeResult = await EmergencyBridge.executeEmergencySos({
-        phone: sanitizedPhone,
+        phone: cleanPhone,
         message,
         autoCall: prefs.autoCall,
         autoSms: prefs.autoSms,
         autoWhatsapp: prefs.autoWhatsapp,
       });
       return {
-        ...nativeResult,
+        smsSent: Boolean(nativeResult.smsSent),
+        callPlaced: Boolean(nativeResult.callPlaced),
+        whatsappLaunched: Boolean(nativeResult.whatsappLaunched),
+        callPermissionGranted: Boolean(nativeResult.callPermissionGranted),
         message,
       };
     } catch {
@@ -229,27 +256,61 @@ export async function executeEmergencySosDispatch(
   let callPlaced = false;
 
   try {
-    if (prefs.autoWhatsapp) {
-      const digitsOnly = sanitizedPhone.replace(/[^\d]/g, '');
-      const waPhone =
-        digitsOnly.length === 10 ? `91${digitsOnly}` : digitsOnly;
-      const waUrl = waPhone
-        ? `https://api.whatsapp.com/send?phone=${waPhone}&text=${encodedBody}`
+    if (prefs.autoCall && cleanPhone) {
+      window.location.href = `tel:${cleanPhone}`;
+      callPlaced = true;
+    } else if (prefs.autoWhatsapp) {
+      const digitsOnly = cleanPhone.replace(/[^\d]/g, '');
+      const waUrl = digitsOnly
+        ? `https://api.whatsapp.com/send?phone=${digitsOnly}&text=${encodedBody}`
         : `https://wa.me/?text=${encodedBody}`;
       window.open(waUrl, '_blank', 'noopener,noreferrer');
       whatsappLaunched = true;
-    }
-
-    if (prefs.autoSms && sanitizedPhone) {
-      window.location.href = `sms:${sanitizedPhone}?body=${encodedBody}`;
+    } else if (prefs.autoSms && cleanPhone) {
+      window.location.href = `sms:${cleanPhone}?body=${encodedBody}`;
       smsSent = true;
-    } else if (prefs.autoCall && sanitizedPhone) {
-      window.location.href = `tel:${sanitizedPhone}`;
-      callPlaced = true;
     }
   } catch {
     // Ignore navigation errors in headless/sandboxed runtimes.
   }
 
-  return { smsSent, callPlaced, whatsappLaunched, message };
+  return {
+    smsSent,
+    callPlaced,
+    whatsappLaunched,
+    callPermissionGranted: false,
+    message,
+  };
+}
+
+export async function openEmergencyWhatsappDispatch(
+  phone: string,
+  coords: GpsCoordinates | null,
+): Promise<{ whatsappLaunched: boolean; message: string }> {
+  const message = buildEmergencyMessage(coords);
+  const cleanPhone = normalizeEmergencyPhone(phone);
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await EmergencyBridge.openEmergencyWhatsapp({
+        phone: cleanPhone,
+        message,
+      });
+      return { whatsappLaunched: Boolean(res.whatsappLaunched), message };
+    } catch {
+      // Fall through to web deep link below.
+    }
+  }
+
+  const encodedBody = encodeURIComponent(message);
+  const digitsOnly = cleanPhone.replace(/[^\d]/g, '');
+  const waUrl = digitsOnly
+    ? `https://api.whatsapp.com/send?phone=${digitsOnly}&text=${encodedBody}`
+    : `https://wa.me/?text=${encodedBody}`;
+  try {
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    return { whatsappLaunched: true, message };
+  } catch {
+    return { whatsappLaunched: false, message };
+  }
 }

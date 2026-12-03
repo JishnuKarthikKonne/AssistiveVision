@@ -53,11 +53,13 @@ import {
   getCurrentLocationFast,
   getEmergencyPhone,
   getSosPreferences,
+  openEmergencyWhatsappDispatch,
   saveEmergencyPhone,
   saveSosPreferences,
   type SosPreferences,
 } from './services/emergencyService';
 import {
+  faceRecognitionService,
   getAllContacts,
   recognizeFaces,
 } from './services/faceRecognitionService';
@@ -165,6 +167,14 @@ export function App() {
   const lastTopTapRef = useRef<number>(0);
   const rafIdRef = useRef<number | null>(null);
   const lastDetectTsRef = useRef<number>(0);
+  const isInferenceBusyRef = useRef<boolean>(false);
+  const detectCycleCountRef = useRef<number>(0);
+  const isAppActiveRef = useRef<boolean>(
+    typeof document === 'undefined'
+      ? true
+      : document.visibilityState === 'visible',
+  );
+  const resumeRadarLoopRef = useRef<(() => void) | null>(null);
   const isAnalyzingRef = useRef<boolean>(false);
   const lastResultRef = useRef<string>('');
   const faceCheckInFlightRef = useRef<boolean>(false);
@@ -338,13 +348,37 @@ export function App() {
     };
   }, []);
 
-  // Silent Haptic Obstacle Radar loop + approach-speed hazard detection + optional stereo sonar.
+  // Release MediaPipe WASM detectors cleanly on unmount.
   useEffect(() => {
-    if (!radarActive) {
+    return () => {
+      obstacleService.dispose();
+      faceRecognitionService.dispose();
+    };
+  }, []);
+
+  const handleCameraVisibilityChange = useCallback((active: boolean) => {
+    isAppActiveRef.current = active;
+    if (!active) {
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+      isInferenceBusyRef.current = false;
+    } else {
+      resumeRadarLoopRef.current?.();
+    }
+  }, []);
+
+  // Silent Haptic Obstacle Radar loop + approach-speed hazard detection + optional stereo sonar.
+  useEffect(() => {
+    if (!radarActive) {
+      resumeRadarLoopRef.current = null;
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      isInferenceBusyRef.current = false;
+      detectCycleCountRef.current = 0;
       obstacleService.resetCooldowns();
       personCooldownsRef.current.clear();
       return;
@@ -363,184 +397,234 @@ export function App() {
         setGuidance(null);
         speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
 
-        const tick = (timestamp: number) => {
-          if (cancelled) return;
+        const tick = () => {
+          if (cancelled || !isAppActiveRef.current) {
+            rafIdRef.current = null;
+            return;
+          }
 
+          const now = performance.now();
           if (
-            timestamp - lastDetectTsRef.current >=
-            RADAR_CONFIG.detectionIntervalMs
+            now - lastDetectTsRef.current >= RADAR_CONFIG.detectionIntervalMs &&
+            !isInferenceBusyRef.current
           ) {
-            lastDetectTsRef.current = timestamp;
-            const videoEl = cameraRef.current?.getVideoElement();
+            isInferenceBusyRef.current = true;
+            lastDetectTsRef.current = now;
+            detectCycleCountRef.current += 1;
 
-            if (videoEl && videoEl.readyState >= 2) {
-              const currentLang = languageRef.current;
-              const ftNow = getFeatureTranslations(currentLang);
-              const activeTarget = findTargetRef.current;
-              const analysis = obstacleService.detectFrame(
-                videoEl,
-                timestamp,
-                currentLang,
-                activeTarget,
-              );
-              setObstacles(analysis.obstacles);
-              setLanes(analysis.lanes);
-              setSteeringDirection(analysis.collisionSteering?.direction ?? null);
-              latestTargetMatchRef.current = analysis.targetMatch;
-              setMatchedTargetId(analysis.targetMatch?.obstacleId ?? null);
+            try {
+              const infFrame = cameraRef.current?.getInferenceFrame();
+              const videoEl = cameraRef.current?.getVideoElement();
 
-              if (analysis.collisionSteering) {
-                setGuidance(analysis.collisionSteering.message);
-                if (collisionVoiceRef.current) {
-                  speechService.speak(
-                    analysis.collisionSteering.message,
-                    PRIORITY.CRITICAL,
-                    currentLang,
-                    {
-                      source: 'COLLISION_ALERT',
-                      collisionDirection: analysis.collisionSteering.direction,
-                    },
-                  );
-                }
-              } else {
-                speechService.resetCollisionAlertState(timestamp);
-              }
-
-              if (analysis.fastApproach) {
-                setFastApproachActive(true);
-                if (!analysis.collisionSteering) {
-                  setGuidance(ftNow.fastApproach);
-                }
-                speechService.vibrate(HAPTIC_PATTERNS.FAST_APPROACH);
-                if (approachTimeoutId !== null) {
-                  window.clearTimeout(approachTimeoutId);
-                }
-                approachTimeoutId = window.setTimeout(() => {
-                  if (!cancelled) setFastApproachActive(false);
-                }, 1400);
-              } else if (analysis.collisionSteering) {
-                // Pre-collision steering message already occupies guidance HUD cleanly.
-              } else if (activeTarget) {
-                const localizedTarget = translateObjectLabel(
-                  activeTarget,
-                  currentLang,
+              if (infFrame || (videoEl && videoEl.readyState >= 2)) {
+                const currentLang = languageRef.current;
+                const ftNow = getFeatureTranslations(currentLang);
+                const activeTarget = findTargetRef.current;
+                const analysis = infFrame
+                  ? obstacleService.detectFromCanvas(
+                      infFrame.canvas,
+                      infFrame.videoWidth,
+                      infFrame.videoHeight,
+                      now,
+                      currentLang,
+                      activeTarget,
+                    )
+                  : obstacleService.detectFrame(
+                      videoEl!,
+                      now,
+                      currentLang,
+                      activeTarget,
+                    );
+                setObstacles(analysis.obstacles);
+                setLanes(analysis.lanes);
+                setSteeringDirection(
+                  analysis.collisionSteering?.direction ?? null,
                 );
-                if (analysis.targetMatch) {
-                  const clockLabel =
-                    ftNow.findObject.clock[analysis.targetMatch.clockKey];
-                  const distLabel =
-                    ftNow.findObject.distance[analysis.targetMatch.distanceKey];
-                  setGuidance(
-                    formatTemplate(ftNow.findObject.spottedHud, {
-                      target: localizedTarget,
-                      clock: clockLabel,
-                    }),
-                  );
+                latestTargetMatchRef.current = analysis.targetMatch;
+                setMatchedTargetId(analysis.targetMatch?.obstacleId ?? null);
 
-                  if (!targetSpottedAnnouncedRef.current) {
-                    targetSpottedAnnouncedRef.current = true;
-                    const announcement = formatTemplate(
-                      ftNow.findObject.spottedSpeech,
+                if (analysis.collisionSteering) {
+                  setGuidance(analysis.collisionSteering.message);
+                  if (collisionVoiceRef.current) {
+                    speechService.speak(
+                      analysis.collisionSteering.message,
+                      PRIORITY.CRITICAL,
+                      currentLang,
                       {
-                        target: localizedTarget,
-                        clock: clockLabel,
-                        distance: distLabel,
+                        source: 'COLLISION_ALERT',
+                        collisionDirection: analysis.collisionSteering.direction,
                       },
                     );
-                    speechService.speak(announcement, PRIORITY.NORMAL, currentLang, {
-                      source: 'AI_ASSISTANT',
-                      replaceNormal: true,
-                    });
-                  }
-
-                  // Haptic Geiger counter: double-tap every 700ms when centered.
-                  if (
-                    analysis.targetMatch.isCentered &&
-                    timestamp - lastGeigerPulseTsRef.current >= 700
-                  ) {
-                    lastGeigerPulseTsRef.current = timestamp;
-                    speechService.vibrate(HAPTIC_PATTERNS.GEIGER_LOCK);
                   }
                 } else {
-                  setGuidance(
-                    formatTemplate(ftNow.findObject.searchingStatus, {
-                      target: localizedTarget,
-                    }),
-                  );
+                  speechService.resetCollisionAlertState(now);
                 }
-              } else {
-                setGuidance(analysis.isClear ? null : analysis.guidance);
-              }
 
-              const hasDetectedPerson = analysis.obstacles.some(
-                (obs) =>
-                  obs.label === 'person' &&
-                  (obs.tier === 'WARNING' || obs.tier === 'CRITICAL'),
-              );
+                if (analysis.fastApproach) {
+                  setFastApproachActive(true);
+                  if (!analysis.collisionSteering) {
+                    setGuidance(ftNow.fastApproach);
+                  }
+                  speechService.vibrate(HAPTIC_PATTERNS.FAST_APPROACH);
+                  if (approachTimeoutId !== null) {
+                    window.clearTimeout(approachTimeoutId);
+                  }
+                  approachTimeoutId = window.setTimeout(() => {
+                    if (!cancelled) setFastApproachActive(false);
+                  }, 1400);
+                } else if (analysis.collisionSteering) {
+                  // Pre-collision steering message already occupies guidance HUD cleanly.
+                } else if (activeTarget) {
+                  const localizedTarget = translateObjectLabel(
+                    activeTarget,
+                    currentLang,
+                  );
+                  if (analysis.targetMatch) {
+                    const clockLabel =
+                      ftNow.findObject.clock[analysis.targetMatch.clockKey];
+                    const distLabel =
+                      ftNow.findObject.distance[analysis.targetMatch.distanceKey];
+                    setGuidance(
+                      formatTemplate(ftNow.findObject.spottedHud, {
+                        target: localizedTarget,
+                        clock: clockLabel,
+                      }),
+                    );
 
-              if (
-                hasDetectedPerson &&
-                savedContactsCountRef.current > 0 &&
-                !faceCheckInFlightRef.current
-              ) {
-                faceCheckInFlightRef.current = true;
-                void recognizeFaces(videoEl)
-                  .then((match) => {
-                    if (cancelled || !match) return;
-                    const now = performance.now();
-                    const lastShown =
-                      personCooldownsRef.current.get(match.name) ?? 0;
-                    if (
-                      lastShown === 0 ||
-                      now - lastShown >= FACE_CONFIG.personRadarCooldownMs
-                    ) {
-                      personCooldownsRef.current.set(match.name, now);
-                      const langNow = languageRef.current;
-                      const dirLocalized = translateFaceDirection(
-                        match.direction,
-                        langNow,
+                    if (!targetSpottedAnnouncedRef.current) {
+                      targetSpottedAnnouncedRef.current = true;
+                      const announcement = formatTemplate(
+                        ftNow.findObject.spottedSpeech,
+                        {
+                          target: localizedTarget,
+                          clock: clockLabel,
+                          distance: distLabel,
+                        },
                       );
-                      const nameWithRel = match.relationship
-                        ? `${match.name} (${match.relationship})`
-                        : match.name;
-                      const personalized = formatTemplate(
-                        getTranslations(langNow).announcements
-                          .personDirectionTemplate,
-                        { name: nameWithRel, direction: dirLocalized },
+                      speechService.speak(
+                        announcement,
+                        PRIORITY.NORMAL,
+                        currentLang,
+                        {
+                          source: 'AI_ASSISTANT',
+                          replaceNormal: true,
+                        },
                       );
-                      setGuidance(personalized);
                     }
-                  })
-                  .catch(() => {
-                    // Ignore transient frame recognition errors during live loop.
-                  })
-                  .finally(() => {
-                    faceCheckInFlightRef.current = false;
-                  });
-              }
 
-              if (analysis.alert) {
-                if (soundService.isSonarEnabled()) {
-                  soundService.playSpatialSonar(
-                    analysis.alert.urgency,
-                    analysis.alert.pan,
-                  );
+                    // Haptic Geiger counter: double-tap every 700ms when centered.
+                    if (
+                      analysis.targetMatch.isCentered &&
+                      now - lastGeigerPulseTsRef.current >= 700
+                    ) {
+                      lastGeigerPulseTsRef.current = now;
+                      speechService.vibrate(HAPTIC_PATTERNS.GEIGER_LOCK);
+                    }
+                  } else {
+                    setGuidance(
+                      formatTemplate(ftNow.findObject.searchingStatus, {
+                        target: localizedTarget,
+                      }),
+                    );
+                  }
+                } else {
+                  setGuidance(analysis.isClear ? null : analysis.guidance);
                 }
-                if (!analysis.fastApproach) {
-                  speechService.vibrate(
-                    analysis.alert.urgency === 'CRITICAL'
-                      ? HAPTIC_PATTERNS.OBSTACLE_CRITICAL
-                      : HAPTIC_PATTERNS.OBSTACLE_WARNING,
-                  );
+
+                const hasDetectedPerson = analysis.obstacles.some(
+                  (obs) =>
+                    obs.label === 'person' &&
+                    (obs.tier === 'WARNING' || obs.tier === 'CRITICAL'),
+                );
+
+                // Run passive FaceDetector only every 4th detection cycle (~560ms).
+                if (
+                  hasDetectedPerson &&
+                  detectCycleCountRef.current % 4 === 0 &&
+                  savedContactsCountRef.current > 0 &&
+                  !faceCheckInFlightRef.current
+                ) {
+                  const faceSource = infFrame?.canvas ?? videoEl;
+                  if (faceSource) {
+                    faceCheckInFlightRef.current = true;
+                    void recognizeFaces(faceSource)
+                      .then((match) => {
+                        if (cancelled || !match) return;
+                        const matchNow = performance.now();
+                        const lastShown =
+                          personCooldownsRef.current.get(match.name) ?? 0;
+                        if (
+                          lastShown === 0 ||
+                          matchNow - lastShown >=
+                            FACE_CONFIG.personRadarCooldownMs
+                        ) {
+                          personCooldownsRef.current.set(match.name, matchNow);
+                          const langNow = languageRef.current;
+                          const dirLocalized = translateFaceDirection(
+                            match.direction,
+                            langNow,
+                          );
+                          const nameWithRel = match.relationship
+                            ? `${match.name} (${match.relationship})`
+                            : match.name;
+                          const personalized = formatTemplate(
+                            getTranslations(langNow).announcements
+                              .personDirectionTemplate,
+                            { name: nameWithRel, direction: dirLocalized },
+                          );
+                          setGuidance(personalized);
+                        }
+                      })
+                      .catch(() => {
+                        // Ignore transient frame recognition errors during live loop.
+                      })
+                      .finally(() => {
+                        faceCheckInFlightRef.current = false;
+                      });
+                  }
+                }
+
+                if (analysis.alert) {
+                  if (soundService.isSonarEnabled()) {
+                    soundService.playSpatialSonar(
+                      analysis.alert.urgency,
+                      analysis.alert.pan,
+                    );
+                  }
+                  if (!analysis.fastApproach) {
+                    speechService.vibrate(
+                      analysis.alert.urgency === 'CRITICAL'
+                        ? HAPTIC_PATTERNS.OBSTACLE_CRITICAL
+                        : HAPTIC_PATTERNS.OBSTACLE_WARNING,
+                    );
+                  }
                 }
               }
+            } finally {
+              isInferenceBusyRef.current = false;
             }
           }
 
-          rafIdRef.current = requestAnimationFrame(tick);
+          if (!cancelled && isAppActiveRef.current) {
+            rafIdRef.current = requestAnimationFrame(tick);
+          } else {
+            rafIdRef.current = null;
+          }
         };
 
-        rafIdRef.current = requestAnimationFrame(tick);
+        resumeRadarLoopRef.current = () => {
+          if (
+            !cancelled &&
+            isAppActiveRef.current &&
+            rafIdRef.current === null
+          ) {
+            rafIdRef.current = requestAnimationFrame(tick);
+          }
+        };
+
+        if (isAppActiveRef.current) {
+          rafIdRef.current = requestAnimationFrame(tick);
+        }
       } catch (err) {
         if (cancelled) return;
         const activeLang = languageRef.current;
@@ -558,6 +642,8 @@ export function App() {
 
     return () => {
       cancelled = true;
+      resumeRadarLoopRef.current = null;
+      isInferenceBusyRef.current = false;
       if (approachTimeoutId !== null) {
         window.clearTimeout(approachTimeoutId);
       }
@@ -1262,18 +1348,10 @@ export function App() {
     void speechService.unlockAll();
     const activeLang = languageRef.current;
     const ft = getFeatureTranslations(activeLang);
+    const prefs = sosPrefsRef.current;
+    const targetPhone = getEmergencyPhone();
 
     speechService.vibrate(HAPTIC_PATTERNS.FAST_APPROACH);
-    speechService.speak(
-      ft.sosAutomation.dispatchedAnnouncement,
-      PRIORITY.CRITICAL,
-      activeLang,
-      {
-        source: 'AI_ASSISTANT',
-        replaceNormal: true,
-      },
-    );
-
     setCaption({
       title: ft.modes.sosTitle,
       text: ft.announcements.openingEmergencySms,
@@ -1282,14 +1360,61 @@ export function App() {
 
     const coords = await getCurrentLocationFast();
     const dispatch = await executeEmergencySosDispatch(
-      getEmergencyPhone(),
+      targetPhone,
       coords,
-      sosPrefsRef.current,
+      prefs,
     );
+
+    const statusParts: string[] = [];
+    if (dispatch.smsSent) {
+      statusParts.push(ft.sosAutomation.smsSentStatus);
+    }
+    if (dispatch.callPlaced) {
+      statusParts.push(ft.sosAutomation.callPlacedStatus);
+    } else if (prefs.autoCall && targetPhone && !dispatch.callPermissionGranted) {
+      statusParts.push(ft.sosAutomation.dialerFallbackStatus);
+    }
+    if (dispatch.whatsappLaunched) {
+      statusParts.push(ft.sosAutomation.whatsappLaunchedStatus);
+    }
+
+    const spokenSummary =
+      statusParts.length > 0
+        ? statusParts.join(', ')
+        : ft.sosAutomation.dispatchedAnnouncement;
+
     setCaption({
       title: ft.modes.sosTitle,
-      text: dispatch.message,
+      text: `${spokenSummary}. ${dispatch.message}`,
       kind: 'error',
+    });
+    speechService.speak(spokenSummary, PRIORITY.CRITICAL, activeLang, {
+      source: 'AI_ASSISTANT',
+      replaceNormal: true,
+    });
+  }, []);
+
+  const handleWhatsappEmergency = useCallback(async () => {
+    void speechService.unlockAll();
+    const activeLang = languageRef.current;
+    const ft = getFeatureTranslations(activeLang);
+
+    speechService.vibrate(HAPTIC_PATTERNS.SCAN);
+    const coords = await getCurrentLocationFast();
+    const res = await openEmergencyWhatsappDispatch(getEmergencyPhone(), coords);
+
+    const statusText = res.whatsappLaunched
+      ? ft.sosAutomation.whatsappLaunchedStatus
+      : ft.sosAutomation.whatsappFailedStatus;
+
+    setCaption({
+      title: ft.modes.sosTitle,
+      text: `${statusText}. ${res.message}`,
+      kind: res.whatsappLaunched ? 'result' : 'error',
+    });
+    speechService.speak(statusText, PRIORITY.CRITICAL, activeLang, {
+      source: 'AI_ASSISTANT',
+      replaceNormal: true,
     });
   }, []);
 
@@ -1322,7 +1447,9 @@ export function App() {
 
     let offlineMatchMsg: string | null = null;
     try {
-      const match = await recognizeFaces(videoEl);
+      const faceSource =
+        cameraRef.current?.getInferenceFrame()?.canvas ?? videoEl;
+      const match = await recognizeFaces(faceSource);
       if (match) {
         const dirLocalized = translateFaceDirection(match.direction, activeLang);
         const nameWithRel = match.relationship
@@ -1572,6 +1699,9 @@ export function App() {
           case 'EMERGENCY_SOS':
             void handleEmergencySos();
             break;
+          case 'WHATSAPP_EMERGENCY':
+            void handleWhatsappEmergency();
+            break;
           case 'RECOGNIZE_FACES':
             void handleRecognizeFaces();
             break;
@@ -1648,6 +1778,7 @@ export function App() {
     handleStopFindObject,
     handleSwitchCamera,
     handleVisualQuestion,
+    handleWhatsappEmergency,
     handleWhereAmI,
     handleWhereIsTarget,
     setRadarState,
@@ -1900,7 +2031,7 @@ export function App() {
       <section
         aria-label="Obstacle radar and live camera zone"
         onClick={handleRadarZoneTap}
-        className={`relative flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-2xl border-2 bg-black/55 backdrop-blur-[2px] ${
+        className={`relative flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-2xl border-2 bg-black/85 ${
           anyCritical && radarActive
             ? 'border-[#FF3B30]'
             : radarActive
@@ -1926,6 +2057,7 @@ export function App() {
             lanes={lanes}
             onCameraChange={setCameraInfo}
             onTorchChange={setTorchOn}
+            onVisibilityChange={handleCameraVisibilityChange}
           />
           <div
             aria-hidden="true"

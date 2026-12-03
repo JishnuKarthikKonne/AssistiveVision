@@ -372,6 +372,68 @@ class ObstacleService {
     );
   }
 
+  public detectFromCanvas(
+    canvas: HTMLCanvasElement,
+    videoWidth: number,
+    videoHeight: number,
+    nowMs: number = performance.now(),
+    language: LanguageCode = DEFAULT_LANGUAGE,
+    findTarget: string | null = null,
+  ): RadarAnalysisResult {
+    const emptyLanes = createEmptyLanes();
+    const t = getTranslations(language).radar;
+
+    if (
+      !this.detector ||
+      canvas.width <= 0 ||
+      canvas.height <= 0 ||
+      videoWidth <= 0 ||
+      videoHeight <= 0
+    ) {
+      return {
+        obstacles: [],
+        lanes: emptyLanes,
+        guidance: t.pathClear,
+        isClear: true,
+        fastApproach: false,
+        alert: null,
+        collisionSteering: null,
+        targetMatch: null,
+      };
+    }
+
+    const timestampMs =
+      nowMs <= this.lastVideoTimeMs ? this.lastVideoTimeMs + 1 : nowMs;
+    this.lastVideoTimeMs = timestampMs;
+
+    const result = this.detector.detectForVideo(canvas, timestampMs);
+    const scaleX = videoWidth / canvas.width;
+    const scaleY = videoHeight / canvas.height;
+    const scaledDetections: Detection[] = result.detections.map((det) =>
+      det.boundingBox
+        ? {
+            ...det,
+            boundingBox: {
+              ...det.boundingBox,
+              originX: det.boundingBox.originX * scaleX,
+              originY: det.boundingBox.originY * scaleY,
+              width: det.boundingBox.width * scaleX,
+              height: det.boundingBox.height * scaleY,
+            },
+          }
+        : det,
+    );
+
+    return this.analyzeDetections(
+      scaledDetections,
+      videoWidth,
+      videoHeight,
+      timestampMs,
+      language,
+      findTarget,
+    );
+  }
+
   public analyzeDetections(
     detections: Detection[],
     frameWidth: number,
