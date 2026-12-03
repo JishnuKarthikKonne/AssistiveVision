@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Camera,
   Eye,
   FileText,
+  Flashlight,
   Globe,
-  Headphones,
   KeyRound,
   Loader2,
   Mic,
+  Palette,
+  Pill,
   Radar,
-  Users,
+  ReceiptText,
+  SlidersHorizontal,
   Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { ApiKeyModal } from './components/ApiKeyModal';
@@ -21,15 +22,28 @@ import {
   type CameraInfo,
 } from './components/CameraFeed';
 import { ContactsModal } from './components/ContactsModal';
+import { SettingsModal } from './components/SettingsModal';
 import {
   DEFAULT_LANGUAGE,
   FACE_CONFIG,
-  getLanguageMeta,
   RADAR_CONFIG,
   STORAGE_KEYS,
   SUPPORTED_LANGUAGES,
+  VISUAL_MEMORY_TTL_MS,
   type LanguageCode,
 } from './config/appConfig';
+import { getFeatureTranslations } from './i18n/featureTranslations';
+import {
+  formatTemplate,
+  getTranslations,
+  translateFaceDirection,
+} from './i18n/translations';
+import {
+  getCurrentLocation,
+  getEmergencyPhone,
+  openEmergencyDispatch,
+  saveEmergencyPhone,
+} from './services/emergencyService';
 import {
   getSavedContacts,
   recognizeFaces,
@@ -42,22 +56,25 @@ import {
 } from './services/obstacleService';
 import { soundService } from './services/soundService';
 import {
+  HAPTIC_PATTERNS,
   parseVoiceIntent,
   PRIORITY,
   speechService,
 } from './services/speechService';
 import {
   answerVisualQuestion,
+  checkMedicineAndExpiry,
   clearApiKey,
+  describeLocationWithGps,
   describeScene,
+  identifyColorAndOutfit,
   readTextAndCurrency,
   resolveApiKey,
   saveApiKey,
+  summarizeBillReceipt,
+  type VisualConversationTurn,
 } from './services/visionService';
 import { wearableControlService } from './services/wearableControlService';
-
-const ORIENTATION_MESSAGE =
-  'Assistive Vision ready. Top half toggles obstacle radar. Bottom left reads text and currency. Bottom right describes your surroundings.';
 
 const INITIAL_LANES: Record<Lane, LaneSummary> = {
   LEFT: { lane: 'LEFT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
@@ -115,26 +132,40 @@ export function App() {
   const lastResultRef = useRef<string>('');
   const faceCheckInFlightRef = useRef<boolean>(false);
   const personCooldownsRef = useRef<Map<string, number>>(new Map());
+  const lastCapturedImageRef = useRef<{
+    image: string;
+    timestamp: number;
+  } | null>(null);
+  const qaHistoryRef = useRef<VisualConversationTurn[]>([]);
+
+  const [language, setLanguage] = useState<LanguageCode>(readStoredLanguage);
+  const languageRef = useRef<LanguageCode>(language);
 
   const [radarActive, setRadarActive] = useState(false);
   const [radarLoading, setRadarLoading] = useState(false);
   const [radarError, setRadarError] = useState<string | null>(null);
+  const [fastApproachActive, setFastApproachActive] = useState(false);
   const [obstacles, setObstacles] = useState<DetectedObstacle[]>([]);
   const [lanes, setLanes] = useState<Record<Lane, LaneSummary>>(INITIAL_LANES);
-  const [guidance, setGuidance] = useState<string>('Radar Standby');
-  const [liveAnnouncement, setLiveAnnouncement] = useState<string>(
-    'Tap anywhere to start audio guidance.',
-  );
+  const [guidance, setGuidance] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
 
-  const [language, setLanguage] = useState<LanguageCode>(readStoredLanguage);
+  const [autoTorchEnabled, setAutoTorchEnabled] = useState<boolean>(() =>
+    readStoredBoolean(STORAGE_KEYS.autoTorch, true),
+  );
+  const [torchOn, setTorchOn] = useState(false);
   const [sonarEnabled, setSonarEnabled] = useState<boolean>(() =>
-    readStoredBoolean(STORAGE_KEYS.sonarEnabled, true),
+    readStoredBoolean(STORAGE_KEYS.sonarEnabled, false),
   );
   const [wearableEnabled, setWearableEnabled] = useState<boolean>(() =>
     readStoredBoolean(STORAGE_KEYS.wearableEnabled, true),
   );
+  const [emergencyPhone, setEmergencyPhone] = useState<string>(() =>
+    getEmergencyPhone(),
+  );
   const [apiKey, setApiKey] = useState<string>(() => resolveApiKey());
   const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [contactsModalOpen, setContactsModalOpen] = useState(false);
   const [savedContactsCount, setSavedContactsCount] = useState<number>(
     () => getSavedContacts().length,
@@ -142,22 +173,40 @@ export function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [caption, setCaption] = useState<CaptionState | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
-  const [cameraInfo, setCameraInfo] = useState<CameraInfo>({
-    label: 'Rear Camera',
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [cameraInfo, setCameraInfo] = useState<CameraInfo>(() => ({
+    label: getTranslations(readStoredLanguage()).camera.startingCamera,
     count: 1,
+    status: 'STARTING',
     ready: false,
     error: null,
-  });
+  }));
 
-  // Sync language, sonar, and wearable preferences into services.
+  const t = getTranslations(language);
+  const f = getFeatureTranslations(language);
+
+  // Sync language, document lang attribute, auto-torch, sonar, and wearable preferences.
   useEffect(() => {
+    languageRef.current = language;
     speechService.setLanguage(language);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = language.split('-')[0];
+    }
     try {
       localStorage.setItem(STORAGE_KEYS.language, language);
     } catch {
       // Ignore storage errors.
     }
   }, [language]);
+
+  useEffect(() => {
+    cameraRef.current?.setAutoTorch(autoTorchEnabled);
+    try {
+      localStorage.setItem(STORAGE_KEYS.autoTorch, String(autoTorchEnabled));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [autoTorchEnabled]);
 
   useEffect(() => {
     soundService.setSonarEnabled(sonarEnabled);
@@ -180,12 +229,11 @@ export function App() {
     }
   }, [wearableEnabled]);
 
-  // Global first-touch audio unlock, Wake Lock, wearable keep-alive, and spoken orientation.
+  // Global first-touch audio unlock, Wake Lock, wearable keep-alive, and AI-only live captions.
   useEffect(() => {
     const unbindUnlock = speechService.bindGlobalUnlock(() => {
       wearableControlService.activateOnGesture();
-      soundService.playSuccess();
-      speechService.speak(ORIENTATION_MESSAGE, PRIORITY.NORMAL);
+      speechService.vibrate(HAPTIC_PATTERNS.TAP);
     });
 
     const unbindAnnouncements = speechService.subscribeAnnouncements(
@@ -200,7 +248,7 @@ export function App() {
     };
   }, []);
 
-  // Offline MediaPipe Radar detection loop + saved contact recognition upgrade.
+  // Silent Haptic Obstacle Radar loop + approach-speed hazard detection + optional stereo sonar.
   useEffect(() => {
     if (!radarActive) {
       if (rafIdRef.current !== null) {
@@ -213,6 +261,7 @@ export function App() {
     }
 
     let cancelled = false;
+    let approachTimeoutId: number | null = null;
 
     const startRadar = async () => {
       setRadarLoading(true);
@@ -221,10 +270,8 @@ export function App() {
         await obstacleService.initialize();
         if (cancelled) return;
         setRadarLoading(false);
-        setGuidance('Scanning path…');
-        soundService.playSuccess();
-        void speechService.triggerHaptic('success');
-        speechService.speak('Obstacle radar active', PRIORITY.NORMAL);
+        setGuidance(null);
+        speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
 
         const tick = (timestamp: number) => {
           if (cancelled) return;
@@ -237,18 +284,34 @@ export function App() {
             const videoEl = cameraRef.current?.getVideoElement();
 
             if (videoEl && videoEl.readyState >= 2) {
-              const analysis = obstacleService.detectFrame(videoEl, timestamp);
+              const currentLang = languageRef.current;
+              const analysis = obstacleService.detectFrame(
+                videoEl,
+                timestamp,
+                currentLang,
+              );
               setObstacles(analysis.obstacles);
               setLanes(analysis.lanes);
-              setGuidance(analysis.guidance);
+
+              if (analysis.fastApproach) {
+                setFastApproachActive(true);
+                setGuidance(getFeatureTranslations(currentLang).fastApproach);
+                speechService.vibrate(HAPTIC_PATTERNS.FAST_APPROACH);
+                if (approachTimeoutId !== null) {
+                  window.clearTimeout(approachTimeoutId);
+                }
+                approachTimeoutId = window.setTimeout(() => {
+                  if (!cancelled) setFastApproachActive(false);
+                }, 1400);
+              } else {
+                setGuidance(analysis.isClear ? null : analysis.guidance);
+              }
 
               const hasDetectedPerson = analysis.obstacles.some(
                 (obs) =>
                   obs.label === 'person' &&
                   (obs.tier === 'WARNING' || obs.tier === 'CRITICAL'),
               );
-
-              let handledPersonalizedAlert = false;
 
               if (
                 hasDetectedPerson &&
@@ -260,17 +323,24 @@ export function App() {
                   .then((match) => {
                     if (cancelled || !match) return;
                     const now = performance.now();
-                    const lastSpoken =
+                    const lastShown =
                       personCooldownsRef.current.get(match.name) ?? 0;
                     if (
-                      lastSpoken === 0 ||
-                      now - lastSpoken >= FACE_CONFIG.personRadarCooldownMs
+                      lastShown === 0 ||
+                      now - lastShown >= FACE_CONFIG.personRadarCooldownMs
                     ) {
                       personCooldownsRef.current.set(match.name, now);
-                      const personalized = `${match.name} is ${match.direction}`;
+                      const langNow = languageRef.current;
+                      const dirLocalized = translateFaceDirection(
+                        match.direction,
+                        langNow,
+                      );
+                      const personalized = formatTemplate(
+                        getTranslations(langNow).announcements
+                          .personDirectionTemplate,
+                        { name: match.name, direction: dirLocalized },
+                      );
                       setGuidance(personalized);
-                      soundService.playSuccess();
-                      speechService.speak(personalized, PRIORITY.NORMAL);
                     }
                   })
                   .catch(() => {
@@ -279,38 +349,22 @@ export function App() {
                   .finally(() => {
                     faceCheckInFlightRef.current = false;
                   });
+              }
 
-                if (analysis.alert?.label === 'person') {
-                  // Still emit stereo sonar & haptics for safety while personalized voice check runs.
+              if (analysis.alert) {
+                if (soundService.isSonarEnabled()) {
                   soundService.playSpatialSonar(
                     analysis.alert.urgency,
                     analysis.alert.pan,
                   );
-                  void speechService.triggerHaptic(
-                    analysis.alert.urgency === 'CRITICAL'
-                      ? 'critical'
-                      : 'warning',
-                  );
-                  handledPersonalizedAlert = true;
                 }
-              }
-
-              if (analysis.alert && !handledPersonalizedAlert) {
-                soundService.playSpatialSonar(
-                  analysis.alert.urgency,
-                  analysis.alert.pan,
-                );
-                void speechService.triggerHaptic(
-                  analysis.alert.urgency === 'CRITICAL'
-                    ? 'critical'
-                    : 'warning',
-                );
-                speechService.speak(
-                  analysis.alert.message,
-                  analysis.alert.urgency === 'CRITICAL'
-                    ? PRIORITY.CRITICAL
-                    : PRIORITY.NORMAL,
-                );
+                if (!analysis.fastApproach) {
+                  speechService.vibrate(
+                    analysis.alert.urgency === 'CRITICAL'
+                      ? HAPTIC_PATTERNS.OBSTACLE_CRITICAL
+                      : HAPTIC_PATTERNS.OBSTACLE_WARNING,
+                  );
+                }
               }
             }
           }
@@ -321,19 +375,14 @@ export function App() {
         rafIdRef.current = requestAnimationFrame(tick);
       } catch (err) {
         if (cancelled) return;
+        const activeLang = languageRef.current;
+        const tr = getTranslations(activeLang);
         setRadarLoading(false);
         setRadarActive(false);
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Unable to initialize offline radar model.';
+        const msg = err instanceof Error ? err.message : tr.radar.errorSpeech;
         setRadarError(msg);
-        setGuidance('Radar Error');
-        soundService.playAlert();
-        speechService.speak(
-          'Unable to start offline obstacle radar.',
-          PRIORITY.CRITICAL,
-        );
+        setGuidance(null);
+        speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
       }
     };
 
@@ -341,6 +390,9 @@ export function App() {
 
     return () => {
       cancelled = true;
+      if (approachTimeoutId !== null) {
+        window.clearTimeout(approachTimeoutId);
+      }
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -350,18 +402,16 @@ export function App() {
 
   const setRadarState = useCallback((next: boolean) => {
     void speechService.unlockAll();
-    void speechService.triggerHaptic('tap');
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
     setRadarActive(next);
     if (!next) {
       setRadarLoading(false);
+      setFastApproachActive(false);
       setObstacles([]);
       setLanes(INITIAL_LANES);
-      setGuidance('Radar Standby');
-      soundService.playAlert();
-      speechService.speak('Obstacle radar paused', PRIORITY.NORMAL);
+      setGuidance(null);
     } else {
       setRadarError(null);
-      soundService.playScanStart();
     }
   }, []);
 
@@ -371,14 +421,11 @@ export function App() {
 
   const setSonarState = useCallback((next: boolean) => {
     void speechService.unlockAll();
-    void speechService.triggerHaptic('tap');
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
     setSonarEnabled(next);
+    soundService.setSonarEnabled(next);
     if (next) {
-      soundService.setSonarEnabled(true);
       soundService.playSpatialSonar('WARNING', 0);
-      speechService.speak('Spatial sonar enabled', PRIORITY.NORMAL);
-    } else {
-      speechService.speak('Spatial sonar muted', PRIORITY.NORMAL);
     }
   }, []);
 
@@ -386,31 +433,41 @@ export function App() {
     setSonarState(!sonarEnabled);
   }, [setSonarState, sonarEnabled]);
 
+  const handleToggleAutoTorch = useCallback(() => {
+    void speechService.unlockAll();
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    setAutoTorchEnabled((prev) => {
+      const next = !prev;
+      cameraRef.current?.setAutoTorch(next);
+      return next;
+    });
+  }, []);
+
+  const handleSetTorch = useCallback(async (enabled: boolean) => {
+    void speechService.unlockAll();
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    await cameraRef.current?.setTorchEnabled(enabled);
+  }, []);
+
   const handleToggleWearable = useCallback(() => {
     void speechService.unlockAll();
-    void speechService.triggerHaptic('tap');
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
     setWearableEnabled((prev) => {
       const next = !prev;
       if (next) {
         wearableControlService.setEnabled(true);
         wearableControlService.activateOnGesture();
-        soundService.playSuccess();
-        speechService.speak(
-          'Wearable hands-free controls enabled',
-          PRIORITY.NORMAL,
-        );
-      } else {
-        soundService.playAlert();
-        speechService.speak(
-          'Wearable hands-free controls paused',
-          PRIORITY.NORMAL,
-        );
       }
       return next;
     });
   }, []);
 
-  const handleTopZoneTap = useCallback(() => {
+  const handleEmergencyPhoneChange = useCallback((phone: string) => {
+    const saved = saveEmergencyPhone(phone);
+    setEmergencyPhone(saved);
+  }, []);
+
+  const handleRadarZoneTap = useCallback(() => {
     const now = performance.now();
     if (now - lastTopTapRef.current < 340) {
       lastTopTapRef.current = 0;
@@ -425,51 +482,67 @@ export function App() {
       title: string,
       loadingMessage: string,
       executor: (frame: string, activeLang: LanguageCode) => Promise<string>,
+      options?: {
+        resetMemory?: boolean;
+        allowMemoryFallbackFrame?: boolean;
+        onSuccess?: (frame: string, output: string) => void;
+      },
     ) => {
       void speechService.unlockAll();
+      const activeLang = languageRef.current;
+      const tr = getTranslations(activeLang);
 
       if (isAnalyzingRef.current) {
-        soundService.playAlert();
-        speechService.speak('Still analyzing, please wait', PRIORITY.NORMAL);
+        speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
         return;
       }
 
       const activeKey = resolveApiKey();
       if (!activeKey) {
-        const missingMsg = 'Please set your Google API key first';
         soundService.playAlert();
-        void speechService.triggerHaptic('warning');
+        speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
         setCaption({
-          title: 'API KEY REQUIRED',
-          text: missingMsg,
+          title: tr.captions.apiKeyRequiredTitle,
+          text: tr.announcements.setApiKeyFirst,
           kind: 'error',
-        });
-        speechService.speak(missingMsg, PRIORITY.NORMAL, {
-          replaceNormal: true,
         });
         setApiModalOpen(true);
         return;
       }
 
-      const frame = cameraRef.current?.captureFrame();
-      if (!frame) {
-        const camMsg =
-          'Camera frame not ready yet. Point camera toward your target and try again.';
+      const freshFrame = cameraRef.current?.captureFrame();
+      const validMemoryFrame =
+        options?.allowMemoryFallbackFrame &&
+        lastCapturedImageRef.current &&
+        Date.now() - lastCapturedImageRef.current.timestamp <=
+          VISUAL_MEMORY_TTL_MS
+          ? lastCapturedImageRef.current.image
+          : null;
+
+      const frameToUse = freshFrame ?? validMemoryFrame;
+      if (!frameToUse) {
         soundService.playAlert();
-        void speechService.triggerHaptic('warning');
+        speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
         setCaption({
-          title: 'CAMERA NOT READY',
-          text: camMsg,
+          title: tr.captions.cameraNotReadyTitle,
+          text: tr.camera.notReadyFrame,
           kind: 'error',
         });
-        speechService.speak(camMsg, PRIORITY.NORMAL, { replaceNormal: true });
         return;
+      }
+
+      if (options?.resetMemory) {
+        lastCapturedImageRef.current = {
+          image: frameToUse,
+          timestamp: Date.now(),
+        };
+        qaHistoryRef.current = [];
       }
 
       isAnalyzingRef.current = true;
       setIsAnalyzing(true);
       soundService.playScanStart();
-      void speechService.triggerHaptic('scan');
+      speechService.vibrate(HAPTIC_PATTERNS.SCAN);
       setCaption({
         title,
         text: loadingMessage,
@@ -477,152 +550,400 @@ export function App() {
       });
 
       try {
-        const output = await executor(frame, language);
+        const output = await executor(frameToUse, activeLang);
         lastResultRef.current = output;
+        options?.onSuccess?.(frameToUse, output);
         setCaption({
           title,
           text: output,
           kind: 'result',
         });
         soundService.playSuccess();
-        void speechService.triggerHaptic('success');
-        speechService.speak(output, PRIORITY.NORMAL, {
-          lang: language,
+        speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+        speechService.speak(output, PRIORITY.NORMAL, activeLang, {
+          source: 'AI_ASSISTANT',
           replaceNormal: true,
         });
       } catch (err) {
         const errMessage =
           err instanceof Error ? err.message : 'Unable to analyze camera view.';
         if (errMessage === 'NO_API_KEY') {
-          const missingMsg = 'Please set your Google API key first';
           setCaption({
-            title: 'API KEY REQUIRED',
-            text: missingMsg,
+            title: tr.captions.apiKeyRequiredTitle,
+            text: tr.announcements.setApiKeyFirst,
             kind: 'error',
           });
-          speechService.speak(missingMsg, PRIORITY.NORMAL, {
-            replaceNormal: true,
-          });
+          speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
           setApiModalOpen(true);
         } else {
           setCaption({
-            title: 'ANALYSIS ERROR',
+            title: tr.captions.analysisErrorTitle,
             text: errMessage,
             kind: 'error',
           });
           soundService.playAlert();
-          void speechService.triggerHaptic('warning');
-          speechService.speak(errMessage, PRIORITY.NORMAL, {
-            replaceNormal: true,
-          });
+          speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
         }
       } finally {
         isAnalyzingRef.current = false;
         setIsAnalyzing(false);
       }
     },
-    [language],
+    [],
   );
 
   const handleReadThis = useCallback(() => {
+    const tr = getTranslations(languageRef.current);
     void runVisionTask(
-      'TEXT & CURRENCY',
-      'Reading text and counting currency…',
+      tr.captions.textCurrencyTitle,
+      tr.captions.textCurrencyLoading,
       readTextAndCurrency,
+      {
+        resetMemory: true,
+        onSuccess: (_frame, output) => {
+          qaHistoryRef.current = [
+            { role: 'user', text: tr.actions.readThis },
+            { role: 'model', text: output },
+          ];
+        },
+      },
     );
   }, [runVisionTask]);
 
   const handleDescribeScene = useCallback(() => {
+    const tr = getTranslations(languageRef.current);
     void runVisionTask(
-      'SCENE DESCRIPTION',
-      'Analyzing your surroundings…',
+      tr.captions.sceneTitle,
+      tr.captions.sceneLoading,
       describeScene,
+      {
+        resetMemory: true,
+        onSuccess: (_frame, output) => {
+          qaHistoryRef.current = [
+            { role: 'user', text: tr.actions.describe },
+            { role: 'model', text: output },
+          ];
+        },
+      },
+    );
+  }, [runVisionTask]);
+
+  const handleMedicineExpiry = useCallback(() => {
+    const ft = getFeatureTranslations(languageRef.current);
+    void runVisionTask(
+      ft.modes.medicineTitle,
+      ft.modes.medicineLoading,
+      (frame, lang) => checkMedicineAndExpiry(frame, lang, '2026-12-03'),
+      {
+        resetMemory: true,
+        onSuccess: (_frame, output) => {
+          qaHistoryRef.current = [
+            { role: 'user', text: ft.modes.medicineTitle },
+            { role: 'model', text: output },
+          ];
+        },
+      },
+    );
+  }, [runVisionTask]);
+
+  const handleColorOutfit = useCallback(() => {
+    const ft = getFeatureTranslations(languageRef.current);
+    void runVisionTask(
+      ft.modes.colorTitle,
+      ft.modes.colorLoading,
+      identifyColorAndOutfit,
+      {
+        resetMemory: true,
+        onSuccess: (_frame, output) => {
+          qaHistoryRef.current = [
+            { role: 'user', text: ft.modes.colorTitle },
+            { role: 'model', text: output },
+          ];
+        },
+      },
+    );
+  }, [runVisionTask]);
+
+  const handleBillReceipt = useCallback(() => {
+    const ft = getFeatureTranslations(languageRef.current);
+    void runVisionTask(
+      ft.modes.receiptTitle,
+      ft.modes.receiptLoading,
+      summarizeBillReceipt,
+      {
+        resetMemory: true,
+        onSuccess: (_frame, output) => {
+          qaHistoryRef.current = [
+            { role: 'user', text: ft.modes.receiptTitle },
+            { role: 'model', text: output },
+          ];
+        },
+      },
     );
   }, [runVisionTask]);
 
   const handleVisualQuestion = useCallback(
     (question: string) => {
+      const tr = getTranslations(languageRef.current);
+      const memoryWithinTtl =
+        lastCapturedImageRef.current &&
+        Date.now() - lastCapturedImageRef.current.timestamp <=
+          VISUAL_MEMORY_TTL_MS
+          ? lastCapturedImageRef.current.image
+          : undefined;
+      const historySnapshot = qaHistoryRef.current.slice(-4);
+
       void runVisionTask(
-        'VISUAL Q&A',
-        `Answering: "${question}"`,
-        (frame, lang) => answerVisualQuestion(frame, question, lang),
+        tr.captions.qaTitle,
+        `${tr.captions.qaLoadingPrefix}: "${question}"`,
+        (frame, lang) =>
+          answerVisualQuestion(frame, question, lang, {
+            previousImage: memoryWithinTtl,
+            history: historySnapshot,
+          }),
+        {
+          allowMemoryFallbackFrame: true,
+          onSuccess: (_frame, output) => {
+            qaHistoryRef.current = [
+              ...qaHistoryRef.current,
+              { role: 'user' as const, text: question },
+              { role: 'model' as const, text: output },
+            ].slice(-4);
+          },
+        },
       );
     },
     [runVisionTask],
   );
 
+  const handleWhereAmI = useCallback(async () => {
+    void speechService.unlockAll();
+    const activeLang = languageRef.current;
+    const tr = getTranslations(activeLang);
+    const ft = getFeatureTranslations(activeLang);
+
+    if (isAnalyzingRef.current) {
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+      return;
+    }
+
+    const activeKey = resolveApiKey();
+    if (!activeKey) {
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+      setCaption({
+        title: tr.captions.apiKeyRequiredTitle,
+        text: tr.announcements.setApiKeyFirst,
+        kind: 'error',
+      });
+      setApiModalOpen(true);
+      return;
+    }
+
+    isAnalyzingRef.current = true;
+    setIsAnalyzing(true);
+    soundService.playScanStart();
+    speechService.vibrate(HAPTIC_PATTERNS.SCAN);
+    setCaption({
+      title: ft.modes.locationTitle,
+      text: ft.modes.locationLoading,
+      kind: 'loading',
+    });
+
+    try {
+      const coords = await getCurrentLocation();
+      const frame = cameraRef.current?.captureFrame() ?? null;
+      const output = await describeLocationWithGps(frame, coords, activeLang);
+      lastResultRef.current = output;
+      setCaption({
+        title: ft.modes.locationTitle,
+        text: output,
+        kind: 'result',
+      });
+      soundService.playSuccess();
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+      speechService.speak(output, PRIORITY.NORMAL, activeLang, {
+        source: 'AI_ASSISTANT',
+        replaceNormal: true,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.toLowerCase().includes('location')
+          ? ft.announcements.locationUnavailable
+          : err instanceof Error
+            ? err.message
+            : ft.announcements.locationUnavailable;
+      setCaption({
+        title: ft.modes.locationTitle,
+        text: msg,
+        kind: 'error',
+      });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+      speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+        source: 'AI_ASSISTANT',
+        replaceNormal: true,
+      });
+    } finally {
+      isAnalyzingRef.current = false;
+      setIsAnalyzing(false);
+    }
+  }, []);
+
+  const handleEmergencySos = useCallback(async () => {
+    void speechService.unlockAll();
+    const activeLang = languageRef.current;
+    const ft = getFeatureTranslations(activeLang);
+
+    speechService.vibrate(HAPTIC_PATTERNS.FAST_APPROACH);
+    speechService.speak(
+      ft.announcements.openingEmergencySms,
+      PRIORITY.CRITICAL,
+      activeLang,
+      {
+        source: 'AI_ASSISTANT',
+        replaceNormal: true,
+      },
+    );
+
+    setCaption({
+      title: ft.modes.sosTitle,
+      text: ft.announcements.openingEmergencySms,
+      kind: 'error',
+    });
+
+    try {
+      const coords = await getCurrentLocation();
+      const dispatch = openEmergencyDispatch(getEmergencyPhone(), coords);
+      setCaption({
+        title: ft.modes.sosTitle,
+        text: dispatch.message,
+        kind: 'error',
+      });
+    } catch {
+      setCaption({
+        title: ft.modes.sosTitle,
+        text: ft.announcements.locationUnavailable,
+        kind: 'error',
+      });
+      speechService.speak(
+        ft.announcements.locationUnavailable,
+        PRIORITY.NORMAL,
+        activeLang,
+        {
+          source: 'AI_ASSISTANT',
+          replaceNormal: true,
+        },
+      );
+    }
+  }, []);
+
   const handleRecognizeFaces = useCallback(async () => {
     void speechService.unlockAll();
+    const activeLang = languageRef.current;
+    const tr = getTranslations(activeLang);
     soundService.playScanStart();
-    void speechService.triggerHaptic('scan');
+    speechService.vibrate(HAPTIC_PATTERNS.SCAN);
 
     const videoEl = cameraRef.current?.getVideoElement() ?? null;
     if (!videoEl || videoEl.readyState < 2) {
-      const msg = 'Camera preview is not ready yet.';
-      setCaption({ title: 'FACE RECOGNITION', text: msg, kind: 'error' });
-      speechService.speak(msg, PRIORITY.NORMAL, { replaceNormal: true });
+      setCaption({
+        title: tr.captions.faceRecTitle,
+        text: tr.camera.notReadyPreview,
+        kind: 'error',
+      });
+      speechService.speak(
+        tr.camera.notReadyPreview,
+        PRIORITY.NORMAL,
+        activeLang,
+        {
+          source: 'AI_ASSISTANT',
+          replaceNormal: true,
+        },
+      );
       return;
     }
 
     try {
       const match = await recognizeFaces(videoEl);
       if (match) {
-        const msg = `${match.name} is ${match.direction}`;
+        const dirLocalized = translateFaceDirection(match.direction, activeLang);
+        const msg = formatTemplate(tr.announcements.personDirectionTemplate, {
+          name: match.name,
+          direction: dirLocalized,
+        });
         lastResultRef.current = msg;
-        setCaption({ title: 'RECOGNIZED PERSON', text: msg, kind: 'result' });
+        setCaption({
+          title: tr.captions.recognizedPersonTitle,
+          text: msg,
+          kind: 'result',
+        });
         soundService.playSuccess();
-        void speechService.triggerHaptic('success');
-        speechService.speak(msg, PRIORITY.NORMAL, { replaceNormal: true });
+        speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+        speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+          source: 'AI_ASSISTANT',
+          replaceNormal: true,
+        });
       } else {
-        const msg = 'No saved contacts recognized in front of you';
+        const msg = tr.announcements.noSavedContactsInFront;
         lastResultRef.current = msg;
-        setCaption({ title: 'FACE RECOGNITION', text: msg, kind: 'result' });
+        setCaption({
+          title: tr.captions.faceRecTitle,
+          text: msg,
+          kind: 'result',
+        });
         soundService.playAlert();
-        speechService.speak(msg, PRIORITY.NORMAL, { replaceNormal: true });
+        speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+          source: 'AI_ASSISTANT',
+          replaceNormal: true,
+        });
       }
     } catch {
-      const msg = 'Unable to run on-device face recognition.';
-      setCaption({ title: 'FACE RECOGNITION', text: msg, kind: 'error' });
+      const msg = tr.announcements.faceRecError;
+      setCaption({
+        title: tr.captions.faceRecTitle,
+        text: msg,
+        kind: 'error',
+      });
       soundService.playAlert();
-      speechService.speak(msg, PRIORITY.NORMAL, { replaceNormal: true });
+      speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+        source: 'AI_ASSISTANT',
+        replaceNormal: true,
+      });
     }
   }, []);
 
   const handleRepeatLast = useCallback(() => {
     void speechService.unlockAll();
-    void speechService.triggerHaptic('tap');
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    const activeLang = languageRef.current;
     const last = lastResultRef.current || caption?.text;
     if (!last) {
-      speechService.speak('Nothing to repeat yet.', PRIORITY.NORMAL);
       return;
     }
     soundService.playSuccess();
-    speechService.speak(last, PRIORITY.NORMAL, {
-      lang: language,
+    speechService.speak(last, PRIORITY.NORMAL, activeLang, {
+      source: 'AI_ASSISTANT',
       replaceNormal: true,
     });
-  }, [caption, language]);
+  }, [caption]);
 
   const handleSwitchCamera = useCallback(async () => {
     void speechService.unlockAll();
-    void speechService.triggerHaptic('tap');
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
     const info = await cameraRef.current?.switchCamera();
-    if (info) {
-      soundService.playSuccess();
-      speechService.speak(`Switched to ${info.label}`, PRIORITY.NORMAL);
+    if (info && info.ready) {
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
     }
   }, []);
 
   const handleSetLanguage = useCallback((nextCode: LanguageCode) => {
     void speechService.unlockAll();
-    void speechService.triggerHaptic('tap');
-    const meta = getLanguageMeta(nextCode);
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    languageRef.current = nextCode;
+    speechService.setLanguage(nextCode);
     setLanguage(nextCode);
-    soundService.playSuccess();
-    speechService.speak(`Language ${meta.name}`, PRIORITY.NORMAL, {
-      lang: nextCode,
-      replaceNormal: true,
-    });
+    setGuidance(null);
   }, []);
 
   const handleCycleLanguage = useCallback(() => {
@@ -634,34 +955,48 @@ export function App() {
 
   const handleVoiceAssistant = useCallback(() => {
     void speechService.unlockAll();
+    const activeLang = languageRef.current;
+    const tr = getTranslations(activeLang);
 
     if (voiceActive || speechService.isListening()) {
       speechService.stopListening();
       setVoiceActive(false);
+      setInterimTranscript('');
       soundService.playAlert();
       return;
     }
 
     soundService.playListening();
-    void speechService.triggerHaptic('listening');
+    speechService.vibrate(HAPTIC_PATTERNS.LISTENING);
 
     if (!speechService.isSpeechRecognitionSupported()) {
-      const msg =
-        'Voice recognition is unavailable in this browser. Use Read This or Describe Scene buttons.';
       setCaption({
-        title: 'VOICE ASSISTANT',
-        text: msg,
+        title: tr.captions.voiceAssistantTitle,
+        text: tr.announcements.voiceUnavailable,
         kind: 'error',
       });
-      speechService.speak(msg, PRIORITY.NORMAL, { replaceNormal: true });
+      speechService.speak(
+        tr.announcements.voiceUnavailable,
+        PRIORITY.NORMAL,
+        activeLang,
+        {
+          source: 'AI_ASSISTANT',
+          replaceNormal: true,
+        },
+      );
       return;
     }
 
+    setInterimTranscript('');
     setVoiceActive(true);
     speechService.startListening({
-      lang: language,
+      lang: activeLang,
+      onInterim: (partial) => {
+        setInterimTranscript(partial);
+      },
       onResult: (transcript) => {
         setVoiceActive(false);
+        setInterimTranscript('');
         const intent = parseVoiceIntent(transcript);
 
         switch (intent.type) {
@@ -671,8 +1006,26 @@ export function App() {
           case 'DESCRIBE_SCENE':
             handleDescribeScene();
             break;
+          case 'MEDICINE_EXPIRY':
+            handleMedicineExpiry();
+            break;
+          case 'COLOR_OUTFIT':
+            handleColorOutfit();
+            break;
+          case 'BILL_RECEIPT':
+            handleBillReceipt();
+            break;
+          case 'WHERE_AM_I':
+            void handleWhereAmI();
+            break;
+          case 'EMERGENCY_SOS':
+            void handleEmergencySos();
+            break;
           case 'RECOGNIZE_FACES':
             void handleRecognizeFaces();
+            break;
+          case 'TORCH':
+            void handleSetTorch(intent.enabled);
             break;
           case 'RADAR':
             setRadarState(intent.enabled);
@@ -700,31 +1053,43 @@ export function App() {
       },
       onError: (errMsg) => {
         setVoiceActive(false);
+        setInterimTranscript('');
         soundService.playAlert();
         setCaption({
-          title: 'VOICE ASSISTANT',
+          title: tr.captions.voiceAssistantTitle,
           text: errMsg,
           kind: 'error',
         });
-        speechService.speak(errMsg, PRIORITY.NORMAL, { replaceNormal: true });
+        speechService.speak(errMsg, PRIORITY.NORMAL, activeLang, {
+          source: 'AI_ASSISTANT',
+          replaceNormal: true,
+        });
       },
       onEnd: () => {
         setVoiceActive(false);
+        setInterimTranscript('');
       },
     });
   }, [
+    handleBillReceipt,
+    handleColorOutfit,
     handleDescribeScene,
+    handleEmergencySos,
+    handleMedicineExpiry,
     handleReadThis,
     handleRecognizeFaces,
     handleRepeatLast,
     handleSetLanguage,
+    handleSetTorch,
     handleSwitchCamera,
     handleVisualQuestion,
-    language,
+    handleWhereAmI,
     setRadarState,
     setSonarState,
     voiceActive,
   ]);
+
+  const anyModalOpen = apiModalOpen || settingsModalOpen || contactsModalOpen;
 
   // Bind hands-free wearable & Bluetooth shutter / MediaSession controls.
   useEffect(() => {
@@ -733,11 +1098,10 @@ export function App() {
       onReadThis: handleReadThis,
       onDescribeScene: handleDescribeScene,
       onToggleRadar: toggleRadar,
-      isModalOpen: () => apiModalOpen || contactsModalOpen,
+      isModalOpen: () => anyModalOpen,
     });
   }, [
-    apiModalOpen,
-    contactsModalOpen,
+    anyModalOpen,
     handleDescribeScene,
     handleReadThis,
     handleVoiceAssistant,
@@ -749,25 +1113,20 @@ export function App() {
     setApiKey(saved);
     setApiModalOpen(false);
     soundService.playSuccess();
-    void speechService.triggerHaptic('success');
-    speechService.speak(
-      saved ? 'API key saved' : 'API key cleared',
-      PRIORITY.NORMAL,
-    );
+    speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
   }, []);
 
   const handleClearApiKey = useCallback(() => {
     clearApiKey();
     setApiKey(resolveApiKey());
     soundService.playAlert();
-    void speechService.triggerHaptic('tap');
-    speechService.speak('API key cleared', PRIORITY.NORMAL);
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
   }, []);
 
   // Global keyboard shortcuts for switch-access and desktop accessibility.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (apiModalOpen || contactsModalOpen) {
+      if (anyModalOpen) {
         return;
       }
 
@@ -786,16 +1145,15 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    apiModalOpen,
-    contactsModalOpen,
+    anyModalOpen,
     handleDescribeScene,
     handleReadThis,
     handleVoiceAssistant,
     toggleRadar,
   ]);
 
-  const langMeta = getLanguageMeta(language);
   const anyCritical =
+    fastApproachActive ||
     lanes.LEFT.status === 'CRITICAL' ||
     lanes.CENTER.status === 'CRITICAL' ||
     lanes.RIGHT.status === 'CRITICAL';
@@ -807,12 +1165,38 @@ export function App() {
     if (status === 'WARNING') {
       return 'border-[#FFD60A] bg-[#FFD60A] text-black';
     }
-    return 'border-white/50 bg-black/80 text-white';
+    return 'border-white/60 bg-black/85 text-white';
   };
+
+  const radarStatusLabel = isAnalyzing
+    ? t.statusBar.analyzing
+    : fastApproachActive
+      ? f.fastApproach
+      : radarError
+        ? t.statusBar.radarError
+        : radarLoading
+          ? t.statusBar.radarLoading
+          : radarActive
+            ? (guidance ?? t.statusBar.radarReady)
+            : t.statusBar.radarOff;
+
+  const cameraDotClass =
+    cameraInfo.status === 'READY'
+      ? 'bg-[#30D158]'
+      : cameraInfo.status === 'ERROR'
+        ? 'bg-[#FF3B30]'
+        : 'bg-[#FFD60A] animate-pulse';
+
+  const cameraStateShort =
+    cameraInfo.status === 'READY'
+      ? t.statusBar.camReady
+      : cameraInfo.status === 'ERROR'
+        ? t.statusBar.camError
+        : t.statusBar.camStarting;
 
   return (
     <main
-      className="relative flex h-dvh w-screen flex-col overflow-hidden bg-black text-white"
+      className="relative grid h-[100dvh] w-full grid-rows-[auto_1fr_auto_auto] gap-3 overflow-hidden bg-black p-3 text-white"
       onTouchStart={(e) => {
         const touch = e.touches[0];
         if (touch) {
@@ -823,7 +1207,7 @@ export function App() {
         const origin = swipeOriginRef.current;
         swipeOriginRef.current = null;
         const touch = e.changedTouches[0];
-        if (!origin || !touch || apiModalOpen || contactsModalOpen) return;
+        if (!origin || !touch || anyModalOpen) return;
 
         const dx = touch.clientX - origin.x;
         const dy = touch.clientY - origin.y;
@@ -836,178 +1220,166 @@ export function App() {
         }
       }}
     >
-      {/* Screen-reader live region for all spoken status updates */}
+      {/* Screen-reader live region for AI-only spoken updates */}
       <div className="sr-only" role="status" aria-live="assertive">
         {liveAnnouncement}
       </div>
 
-      {/* TOP ZONE (42% height): Live Camera + Telemetry HUD + Obstacle Radar Toggle */}
+      {/* ROW 1 — Clean 3-Button Top Header */}
+      <header className="grid shrink-0 grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={handleCycleLanguage}
+          aria-label={t.header.languageAria}
+          className="inline-flex min-h-[52px] items-center justify-center gap-1 rounded-xl border-2 border-white bg-black px-1.5 py-1 text-[11px] font-extrabold leading-tight tracking-wide text-white active:scale-[0.98] sm:gap-1.5 sm:px-2 sm:text-base"
+        >
+          <Globe
+            className="h-3.5 w-3.5 shrink-0 text-[#FFD60A] sm:h-5 sm:w-5"
+            aria-hidden="true"
+          />
+          <span className="truncate">{t.languagePill}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setApiModalOpen(true)}
+          aria-label={
+            apiKey ? t.header.apiKeySavedAria : t.header.apiKeySetupAria
+          }
+          className="inline-flex min-h-[52px] items-center justify-center gap-1 rounded-xl border-2 border-white bg-black px-1.5 py-1 text-[11px] font-extrabold leading-tight tracking-wide text-white active:scale-[0.98] sm:gap-1.5 sm:px-2 sm:text-base"
+        >
+          <KeyRound
+            className="h-3.5 w-3.5 shrink-0 text-[#FFD60A] sm:h-5 sm:w-5"
+            aria-hidden="true"
+          />
+          <span className="truncate">{t.header.apiKey}</span>
+          {apiKey && (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-[#30D158] sm:h-2.5 sm:w-2.5"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSettingsModalOpen(true)}
+          aria-label={t.header.settingsAria}
+          className="inline-flex min-h-[52px] items-center justify-center gap-1 rounded-xl border-2 border-[#FFD60A] bg-black px-1.5 py-1 text-[11px] font-extrabold leading-tight tracking-wide text-[#FFD60A] active:scale-[0.98] sm:gap-1.5 sm:px-2 sm:text-base"
+        >
+          <SlidersHorizontal
+            className="h-3.5 w-3.5 shrink-0 sm:h-5 sm:w-5"
+            aria-hidden="true"
+          />
+          <span className="truncate">{t.header.settings}</span>
+        </button>
+      </header>
+
+      {/* ROW 2 — Obstacle Radar Zone */}
       <section
-        aria-label="Obstacle radar and live camera zone. Double-tap to toggle obstacle radar."
-        onClick={handleTopZoneTap}
-        className={`relative flex h-[42dvh] w-full flex-col justify-between overflow-hidden border-b-4 ${
+        aria-label="Obstacle radar and live camera zone"
+        onClick={handleRadarZoneTap}
+        className={`relative flex min-h-0 flex-col justify-between overflow-hidden rounded-2xl border-2 bg-black/55 backdrop-blur-[2px] ${
           anyCritical && radarActive
             ? 'border-[#FF3B30]'
             : radarActive
               ? 'border-[#FFD60A]'
-              : 'border-white/30'
+              : 'border-white/40'
         }`}
       >
         <div className="absolute inset-0">
           <CameraFeed
             ref={cameraRef}
             radarActive={radarActive}
+            isScanning={isAnalyzing}
+            autoTorchEnabled={autoTorchEnabled}
+            language={language}
             obstacles={obstacles}
             lanes={lanes}
             onCameraChange={setCameraInfo}
+            onTorchChange={setTorchOn}
           />
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/85"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/80"
           />
         </div>
 
-        {/* Top Utility Pills */}
-        <header
-          onClick={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          onTouchEnd={(e) => e.stopPropagation()}
-          className="relative z-10 flex w-full items-center justify-between gap-1 px-2 pt-1.5 sm:px-4 sm:pt-3"
-        >
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => void handleSwitchCamera()}
-              aria-label={`Switch camera. Current: ${cameraInfo.label}`}
-              className="inline-flex min-h-10 items-center gap-1 rounded-full border-2 border-[#FFD60A] bg-black/90 px-2.5 py-1 text-xs font-extrabold tracking-wide text-[#FFD60A] active:scale-95 sm:min-h-11 sm:gap-1.5 sm:px-3 sm:text-sm"
-            >
-              <Camera className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>CAM</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleSonar}
-              aria-pressed={sonarEnabled}
-              aria-label={`Spatial sonar ${sonarEnabled ? 'on' : 'muted'}`}
-              className={`inline-flex min-h-10 items-center gap-1 rounded-full border-2 px-2.5 py-1 text-xs font-extrabold tracking-wide active:scale-95 sm:min-h-11 sm:gap-1.5 sm:px-3 sm:text-sm ${
-                sonarEnabled
-                  ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
-                  : 'border-white bg-black/90 text-white'
-              }`}
-            >
-              {sonarEnabled ? (
-                <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <VolumeX className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
-              <span>SONAR</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCycleLanguage}
-              aria-label={`Language ${langMeta.name}. Tap to switch language.`}
-              className="inline-flex min-h-10 items-center gap-1 rounded-full border-2 border-white bg-black/90 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white active:scale-95 sm:min-h-11 sm:gap-1.5 sm:px-3 sm:text-sm"
-            >
-              <Globe
-                className="h-4 w-4 shrink-0 text-[#FFD60A]"
+        {/* Status Indicator Bar + Torch Dot + L / C / R Lane Pills */}
+        <div className="relative z-10 flex items-center justify-between gap-2 px-2.5 pt-2 sm:px-3 sm:pt-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 rounded-lg border-2 border-[#FFD60A] bg-black/90 px-2 py-1">
+            <span
+              aria-label={cameraStateShort}
+              title={cameraStateShort}
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${cameraDotClass}`}
+            />
+            {torchOn && (
+              <Flashlight
+                className="h-3.5 w-3.5 shrink-0 text-[#FFD60A]"
                 aria-hidden="true"
               />
-              <span>LANG: {langMeta.shortLabel}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setContactsModalOpen(true)}
-              aria-label={`Saved people: ${savedContactsCount}. Tap to manage on-device face recognition.`}
-              className={`inline-flex min-h-10 items-center gap-1 rounded-full border-2 px-2.5 py-1 text-xs font-extrabold tracking-wide active:scale-95 sm:min-h-11 sm:gap-1.5 sm:px-3 sm:text-sm ${
-                savedContactsCount > 0
-                  ? 'border-[#30D158] bg-black/90 text-[#30D158]'
-                  : 'border-white bg-black/90 text-white'
-              }`}
-            >
-              <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                PEOPLE{savedContactsCount > 0 ? `: ${savedContactsCount}` : ''}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleWearable}
-              aria-pressed={wearableEnabled}
-              aria-label={`Wearable Bluetooth controls ${wearableEnabled ? 'enabled' : 'paused'}`}
-              className={`inline-flex min-h-10 items-center gap-1 rounded-full border-2 px-2.5 py-1 text-xs font-extrabold tracking-wide active:scale-95 sm:min-h-11 sm:gap-1.5 sm:px-3 sm:text-sm ${
-                wearableEnabled
-                  ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
-                  : 'border-white bg-black/90 text-white'
-              }`}
-            >
-              <Headphones className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>WEARABLE</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setApiModalOpen(true)}
-              aria-label="Configure Gemini API Key"
-              className={`inline-flex min-h-10 items-center gap-1 rounded-full border-2 px-2.5 py-1 text-xs font-extrabold tracking-wide active:scale-95 sm:min-h-11 sm:gap-1.5 sm:px-3 sm:text-sm ${
-                apiKey
-                  ? 'border-[#30D158] bg-black/90 text-[#30D158]'
-                  : 'border-white bg-black/90 text-white'
-              }`}
-            >
-              <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>API KEY</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Bottom HUD inside Top Zone: 3-Lane Telemetry + Giant Obstacle Radar Button */}
-        <div className="relative z-10 flex flex-col gap-1.5 px-2.5 pb-2 sm:gap-2 sm:px-5 sm:pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div
-              className="grid grid-cols-3 gap-1.5"
-              role="group"
-              aria-label="Spatial lane status"
-            >
-              {(['LEFT', 'CENTER', 'RIGHT'] as const).map((laneKey) => {
-                const status = lanes[laneKey].status;
-                return (
-                  <div
-                    key={laneKey}
-                    className={`rounded-lg border-2 px-2 py-0.5 text-center text-xs font-black tracking-wider sm:px-3 sm:py-1 sm:text-sm ${getLaneBadgeClass(
-                      status,
-                    )}`}
-                    aria-label={`${laneKey} lane ${status.toLowerCase()}`}
-                  >
-                    {laneKey === 'CENTER' ? 'CTR' : laneKey}:{' '}
-                    {status === 'CLEAR'
-                      ? 'OK'
-                      : status === 'WARNING'
-                        ? 'NEAR'
-                        : 'STOP'}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div
-              className={`rounded-lg border-2 px-2.5 py-0.5 text-xs font-extrabold sm:px-3 sm:py-1 sm:text-base ${
+            )}
+            <span
+              className={`truncate text-xs font-black leading-tight tracking-wide sm:text-sm ${
                 anyCritical && radarActive
-                  ? 'border-[#FF3B30] bg-[#FF3B30] text-white'
-                  : 'border-[#FFD60A] bg-black/90 text-[#FFD60A]'
+                  ? 'text-[#FF3B30]'
+                  : isAnalyzing
+                    ? 'text-[#30D158]'
+                    : 'text-[#FFD60A]'
               }`}
             >
-              {radarError
-                ? 'Radar Unavailable'
-                : radarLoading
-                  ? 'Loading Offline Model…'
-                  : guidance}
-            </div>
+              {radarStatusLabel}
+            </span>
           </div>
 
+          <div
+            className="flex shrink-0 items-center gap-1"
+            role="group"
+            aria-label="Spatial lane status"
+          >
+            {(
+              [
+                {
+                  key: 'LEFT',
+                  short: t.radar.laneLeftShort,
+                  full: t.radar.laneLeft,
+                },
+                {
+                  key: 'CENTER',
+                  short: t.radar.laneCenterShort,
+                  full: t.radar.laneCenter,
+                },
+                {
+                  key: 'RIGHT',
+                  short: t.radar.laneRightShort,
+                  full: t.radar.laneRight,
+                },
+              ] as const
+            ).map(({ key, short, full }) => {
+              const status = lanes[key].status;
+              const statusWord =
+                status === 'CRITICAL'
+                  ? t.radar.laneCritical
+                  : status === 'WARNING'
+                    ? t.radar.laneWarning
+                    : t.radar.laneClear;
+              return (
+                <div
+                  key={key}
+                  aria-label={`${full}: ${statusWord}`}
+                  className={`flex min-w-8 items-center justify-center rounded-lg border-2 px-1.5 py-1 text-xs font-black leading-tight sm:min-w-11 sm:px-2 sm:text-sm ${getLaneBadgeClass(
+                    status,
+                  )}`}
+                >
+                  {short}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bottom of Zone 2: Giant Obstacle Radar Toggle */}
+        <div className="relative z-20 px-3 pb-3">
           <button
             type="button"
             onClick={(e) => {
@@ -1015,8 +1387,7 @@ export function App() {
               toggleRadar();
             }}
             aria-pressed={radarActive}
-            aria-label={`Obstacle Radar ${radarActive ? 'Active. Tap to pause.' : 'Off. Tap to activate.'}`}
-            className={`flex min-h-14 w-full items-center justify-center gap-2.5 rounded-2xl border-4 px-3 py-1.5 text-2xl font-black tracking-wide transition-transform active:scale-[0.98] sm:min-h-[72px] sm:gap-3 sm:px-4 sm:py-2 sm:text-3xl ${
+            className={`flex min-h-14 w-full items-center justify-center gap-2.5 rounded-2xl border-4 px-3 py-2 text-xl font-black leading-tight tracking-wide transition-transform active:scale-[0.98] sm:min-h-[68px] sm:px-4 sm:text-3xl ${
               radarActive
                 ? anyCritical
                   ? 'border-white bg-[#FF3B30] text-white'
@@ -1024,37 +1395,126 @@ export function App() {
                 : 'border-[#FFD60A] bg-black/95 text-[#FFD60A]'
             }`}
           >
-            <Radar className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" aria-hidden="true" />
-            <span>
+            <Radar
+              className="h-7 w-7 shrink-0 sm:h-8 sm:w-8"
+              aria-hidden="true"
+            />
+            <span className="break-words">
               {radarLoading
-                ? 'STARTING RADAR…'
+                ? t.radar.startingButton
                 : radarActive
-                  ? 'OBSTACLE RADAR: ON'
-                  : 'OBSTACLE RADAR: OFF'}
+                  ? t.radar.onButton
+                  : t.radar.offButton}
             </span>
           </button>
         </div>
       </section>
 
-      {/* Accessible AI Result Caption Banner */}
+      {/* ROW 3 — Primary Action Row */}
+      <section
+        aria-label="Primary vision actions"
+        className="grid h-[26dvh] min-h-[130px] shrink-0 grid-cols-2 gap-3"
+      >
+        <button
+          type="button"
+          onClick={handleReadThis}
+          aria-busy={isAnalyzing}
+          className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-2xl border-4 border-[#FFD60A] bg-black px-2 text-center transition-transform hover:bg-neutral-950 active:scale-[0.98] active:bg-[#FFD60A] active:text-black"
+        >
+          <FileText
+            className="h-9 w-9 shrink-0 text-[#FFD60A] sm:h-12 sm:w-12"
+            aria-hidden="true"
+          />
+          <span className="text-xl leading-tight font-black tracking-wide text-[#FFD60A] sm:text-3xl">
+            {t.actions.readThis}
+          </span>
+          <span className="text-xs font-semibold leading-tight text-white sm:text-sm">
+            {t.actions.readThisSub}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleDescribeScene}
+          aria-busy={isAnalyzing}
+          className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-2xl border-4 border-white bg-black px-2 text-center transition-transform hover:bg-neutral-950 active:scale-[0.98] active:bg-white active:text-black"
+        >
+          <Eye
+            className="h-9 w-9 shrink-0 text-white sm:h-12 sm:w-12"
+            aria-hidden="true"
+          />
+          <span className="text-xl leading-tight font-black tracking-wide text-white sm:text-3xl">
+            {t.actions.describe}
+          </span>
+          <span className="text-xs font-semibold leading-tight text-[#FFD60A] sm:text-sm">
+            {t.actions.describeSub}
+          </span>
+        </button>
+      </section>
+
+      {/* ROW 4 — Voice Assistant Bar with Pulse Ring & Interim Transcript Preview */}
+      <section
+        aria-label="Voice assistant control"
+        className="h-[15dvh] min-h-[76px] shrink-0"
+      >
+        <button
+          type="button"
+          onClick={handleVoiceAssistant}
+          aria-pressed={voiceActive}
+          className={`flex h-full w-full items-center justify-center gap-3.5 rounded-2xl border-4 px-4 transition-transform active:scale-[0.98] ${
+            voiceActive
+              ? 'border-white bg-[#FF3B30] text-white'
+              : 'border-[#FFD60A] bg-[#FFD60A] text-black'
+          }`}
+        >
+          <span className="relative flex h-10 w-10 shrink-0 items-center justify-center sm:h-12 sm:w-12">
+            {voiceActive && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 animate-ping rounded-full bg-white/60"
+              />
+            )}
+            <Mic
+              className="relative h-8 w-8 sm:h-10 sm:w-10"
+              aria-hidden="true"
+            />
+          </span>
+
+          <div className="flex min-w-0 flex-col items-start text-left">
+            <span className="text-xl leading-tight font-black tracking-wide sm:text-2xl">
+              {voiceActive ? t.actions.listening : t.actions.voiceAssistant}
+            </span>
+            <span className="mt-0.5 line-clamp-1 text-xs font-bold leading-tight sm:text-base">
+              {voiceActive
+                ? interimTranscript ||
+                  formatTemplate(t.actions.listeningSub, {
+                    lang: t.languageName,
+                  })
+                : t.actions.voiceAssistantSub}
+            </span>
+          </div>
+        </button>
+      </section>
+
+      {/* Result Caption Banner with Specialized Quick-Action Chips */}
       {caption && (
         <aside
-          aria-label="AI vision result caption"
+          aria-label={caption.title}
           aria-live="polite"
-          className={`absolute top-[42dvh] right-2 left-2 z-30 mt-2 max-h-[34dvh] overflow-x-hidden overflow-y-auto rounded-2xl border-4 bg-black/95 p-3 shadow-2xl sm:right-4 sm:left-4 sm:p-4 ${
+          className={`fixed right-3 bottom-[18dvh] left-3 z-30 max-h-[36dvh] overflow-x-hidden overflow-y-auto rounded-2xl border-4 bg-black/95 p-3.5 shadow-2xl sm:p-4 ${
             caption.kind === 'error' ? 'border-[#FF3B30]' : 'border-[#FFD60A]'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               {caption.kind === 'loading' && (
                 <Loader2
-                  className="h-5 w-5 animate-spin text-[#FFD60A]"
+                  className="h-5 w-5 animate-spin shrink-0 text-[#FFD60A]"
                   aria-hidden="true"
                 />
               )}
               <span
-                className={`text-sm font-black tracking-wider sm:text-base ${
+                className={`truncate text-sm font-black tracking-wider sm:text-base ${
                   caption.kind === 'error'
                     ? 'text-[#FF3B30]'
                     : 'text-[#FFD60A]'
@@ -1064,117 +1524,72 @@ export function App() {
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {caption.kind !== 'loading' && (
                 <button
                   type="button"
                   onClick={handleRepeatLast}
-                  aria-label="Repeat result aloud"
+                  aria-label={t.actions.repeat}
                   className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-[#FFD60A] bg-black px-3 py-1.5 text-sm font-black text-[#FFD60A] active:scale-95"
                 >
                   <Volume2 className="h-5 w-5 shrink-0" aria-hidden="true" />
-                  <span>REPEAT</span>
+                  <span>{t.actions.repeat}</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={() => setCaption(null)}
-                aria-label="Dismiss result caption"
-                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border-2 border-white bg-black text-white active:scale-95"
+                aria-label={t.actions.close}
+                className="inline-flex min-h-11 items-center gap-1 rounded-xl border-2 border-white bg-black px-3 py-1.5 text-sm font-black text-white active:scale-95"
               >
-                <X className="h-5 w-5" aria-hidden="true" />
+                <X className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span>{t.actions.close}</span>
               </button>
             </div>
           </div>
 
-          <p className="mt-2 break-words text-lg leading-snug font-bold text-white sm:text-xl">
+          <p className="mt-2 break-words text-lg leading-snug font-bold text-white">
             {caption.text}
           </p>
+
+          {/* Compact Specialized Assistive Mode Chips */}
+          {caption.kind !== 'loading' && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/20 pt-2.5">
+              <button
+                type="button"
+                onClick={handleMedicineExpiry}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-[#FFD60A] bg-black px-3 py-1 text-xs font-black text-[#FFD60A] active:scale-95 sm:text-sm"
+              >
+                <Pill className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{f.chips.expiry}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleColorOutfit}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-white bg-black px-3 py-1 text-xs font-black text-white active:scale-95 sm:text-sm"
+              >
+                <Palette className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{f.chips.color}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleBillReceipt}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-[#FFD60A] bg-black px-3 py-1 text-xs font-black text-[#FFD60A] active:scale-95 sm:text-sm"
+              >
+                <ReceiptText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{f.chips.receipt}</span>
+              </button>
+            </div>
+          )}
         </aside>
       )}
 
-      {/* MIDDLE ZONE (38% height): Split 50% / 50% Action Tiles */}
-      <section
-        aria-label="Primary vision actions"
-        className="grid h-[38dvh] w-full grid-cols-2 gap-0"
-      >
-        <button
-          type="button"
-          onClick={handleReadThis}
-          aria-busy={isAnalyzing}
-          aria-label="Read This: Scan text and currency. Shortcut: swipe left."
-          className="flex h-full w-full flex-col items-center justify-center gap-2 border-r-2 border-b-4 border-[#FFD60A] bg-black px-3 text-center transition-colors hover:bg-neutral-950 active:bg-[#FFD60A] active:text-black"
-        >
-          <FileText
-            className="h-11 w-11 shrink-0 text-[#FFD60A] sm:h-14 sm:w-14"
-            aria-hidden="true"
-          />
-          <span className="text-2xl leading-tight font-black tracking-wide text-[#FFD60A] sm:text-3xl">
-            READ THIS
-          </span>
-          <span className="text-base font-bold text-white sm:text-lg">
-            Text &amp; Currency
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleDescribeScene}
-          aria-busy={isAnalyzing}
-          aria-label="Describe Scene: Analyze surroundings. Shortcut: swipe right."
-          className="flex h-full w-full flex-col items-center justify-center gap-2 border-l-2 border-b-4 border-[#FFD60A] bg-black px-3 text-center transition-colors hover:bg-neutral-950 active:bg-[#FFD60A] active:text-black"
-        >
-          <Eye
-            className="h-11 w-11 shrink-0 text-white sm:h-14 sm:w-14"
-            aria-hidden="true"
-          />
-          <span className="text-2xl leading-tight font-black tracking-wide text-white sm:text-3xl">
-            DESCRIBE SCENE
-          </span>
-          <span className="text-base font-bold text-[#FFD60A] sm:text-lg">
-            Surroundings
-          </span>
-        </button>
-      </section>
-
-      {/* BOTTOM BAR (20% height): Full-Width Voice Assistant */}
-      <section
-        aria-label="Voice assistant control"
-        className="h-[20dvh] w-full bg-black p-2.5 sm:p-3"
-      >
-        <button
-          type="button"
-          onClick={handleVoiceAssistant}
-          aria-pressed={voiceActive}
-          aria-label="Voice Assistant: Tap to speak a command or visual question"
-          className={`flex h-full w-full items-center justify-center gap-3 rounded-2xl border-4 px-5 transition-transform active:scale-[0.99] ${
-            voiceActive
-              ? 'border-white bg-[#FF3B30] text-white'
-              : 'border-[#FFD60A] bg-[#FFD60A] text-black'
-          }`}
-        >
-          <Mic
-            className={`h-9 w-9 shrink-0 sm:h-11 sm:w-11 ${
-              voiceActive ? 'animate-pulse' : ''
-            }`}
-            aria-hidden="true"
-          />
-          <div className="flex flex-col items-start text-left">
-            <span className="text-2xl leading-none font-black tracking-wide sm:text-3xl">
-              {voiceActive ? 'LISTENING…' : 'VOICE ASSISTANT'}
-            </span>
-            <span className="mt-1 text-base font-extrabold sm:text-lg">
-              {voiceActive
-                ? `Speak in ${langMeta.name} (tap to cancel)`
-                : 'Ask anything or say a command'}
-            </span>
-          </div>
-        </button>
-      </section>
-
       {apiModalOpen && (
         <ApiKeyModal
+          language={language}
           initialKey={apiKey}
           onSave={handleSaveApiKey}
           onClear={handleClearApiKey}
@@ -1182,8 +1597,31 @@ export function App() {
         />
       )}
 
+      {settingsModalOpen && (
+        <SettingsModal
+          language={language}
+          cameraLabel={cameraInfo.label}
+          autoTorchEnabled={autoTorchEnabled}
+          sonarEnabled={sonarEnabled}
+          wearableEnabled={wearableEnabled}
+          savedContactsCount={savedContactsCount}
+          emergencyPhone={emergencyPhone}
+          onSwitchCamera={() => void handleSwitchCamera()}
+          onToggleAutoTorch={handleToggleAutoTorch}
+          onToggleSonar={handleToggleSonar}
+          onToggleWearable={handleToggleWearable}
+          onEmergencyPhoneChange={handleEmergencyPhoneChange}
+          onOpenContacts={() => {
+            setSettingsModalOpen(false);
+            setContactsModalOpen(true);
+          }}
+          onClose={() => setSettingsModalOpen(false)}
+        />
+      )}
+
       {contactsModalOpen && (
         <ContactsModal
+          language={language}
           getVideoElement={() => cameraRef.current?.getVideoElement() ?? null}
           onContactsChange={setSavedContactsCount}
           onClose={() => setContactsModalOpen(false)}

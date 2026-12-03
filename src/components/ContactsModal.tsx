@@ -9,6 +9,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import type { LanguageCode } from '../config/appConfig';
+import { formatTemplate, getTranslations } from '../i18n/translations';
 import {
   deleteContact,
   enrollContact,
@@ -16,19 +18,23 @@ import {
   type SavedContact,
 } from '../services/faceRecognitionService';
 import { soundService } from '../services/soundService';
-import { PRIORITY, speechService } from '../services/speechService';
+import { HAPTIC_PATTERNS, speechService } from '../services/speechService';
 
 interface ContactsModalProps {
+  language: LanguageCode;
   getVideoElement: () => HTMLVideoElement | null;
   onContactsChange?: (count: number) => void;
   onClose: () => void;
 }
 
 export function ContactsModal({
+  language,
   getVideoElement,
   onContactsChange,
   onClose,
 }: ContactsModalProps) {
+  const t = getTranslations(language).contactsModal;
+
   const [name, setName] = useState('');
   const [consentGranted, setConsentGranted] = useState(false);
   const [contacts, setContacts] = useState<SavedContact[]>(() =>
@@ -50,21 +56,30 @@ export function ContactsModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const localizeEnrollError = (err: unknown): string => {
+    const msg = err instanceof Error ? err.message : '';
+    const lower = msg.toLowerCase();
+    if (lower.includes('no clear face')) return t.noClearFace;
+    if (lower.includes('multiple faces')) return t.multipleFaces;
+    if (lower.includes('camera preview')) {
+      return getTranslations(language).camera.notReadyPreview;
+    }
+    return t.captureFailed;
+  };
+
   const handleEnroll = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
-      const msg = 'Enter a person’s name first.';
-      setStatus({ type: 'error', message: msg });
+      setStatus({ type: 'error', message: t.enterNameFirst });
       soundService.playAlert();
-      speechService.speak(msg, PRIORITY.NORMAL);
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
       return;
     }
 
     if (!consentGranted) {
-      const msg = 'Explicit consent must be granted before saving a face.';
-      setStatus({ type: 'error', message: msg });
+      setStatus({ type: 'error', message: t.grantConsentFirst });
       soundService.playAlert();
-      speechService.speak(msg, PRIORITY.NORMAL);
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
       return;
     }
 
@@ -79,18 +94,15 @@ export function ContactsModal({
       onContactsChange?.(updated.length);
       setName('');
       setConsentGranted(false);
-      const msg = `Saved ${saved.name} on this device.`;
+      const msg = formatTemplate(t.savedSuccessTemplate, { name: saved.name });
       setStatus({ type: 'success', message: msg });
       soundService.playSuccess();
-      void speechService.triggerHaptic('success');
-      speechService.speak(msg, PRIORITY.NORMAL);
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
     } catch (err) {
-      const errMsg =
-        err instanceof Error ? err.message : 'Unable to capture face.';
+      const errMsg = localizeEnrollError(err);
       setStatus({ type: 'error', message: errMsg });
       soundService.playAlert();
-      void speechService.triggerHaptic('warning');
-      speechService.speak(errMsg, PRIORITY.NORMAL);
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
     } finally {
       setSaving(false);
     }
@@ -100,11 +112,10 @@ export function ContactsModal({
     const updated = deleteContact(contact.id);
     setContacts(updated);
     onContactsChange?.(updated.length);
-    const msg = `Removed ${contact.name}`;
+    const msg = formatTemplate(t.removedTemplate, { name: contact.name });
     setStatus({ type: 'success', message: msg });
     soundService.playAlert();
-    void speechService.triggerHaptic('tap');
-    speechService.speak(msg, PRIORITY.NORMAL);
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
   };
 
   return (
@@ -116,48 +127,48 @@ export function ContactsModal({
     >
       <div className="flex max-h-[92dvh] w-full max-w-lg flex-col rounded-2xl border-4 border-[#FFD60A] bg-black p-4 text-white shadow-2xl sm:p-5">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <Users
               className="h-7 w-7 shrink-0 text-[#FFD60A]"
               aria-hidden="true"
             />
             <h2
               id="contacts-modal-title"
-              className="text-2xl font-black tracking-wide text-[#FFD60A]"
+              className="truncate text-xl font-black tracking-wide text-[#FFD60A] sm:text-2xl"
             >
-              SAVED PEOPLE
+              {t.title}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close saved people modal"
-            className="inline-flex min-h-12 min-w-12 items-center justify-center rounded-xl border-2 border-white bg-black text-white active:scale-95"
+            aria-label={t.closeAria}
+            className="inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-xl border-2 border-white bg-black text-white active:scale-95"
           >
             <X className="h-6 w-6" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mt-3 flex items-center gap-2 rounded-xl border-2 border-[#30D158] bg-black px-3 py-2 text-sm font-extrabold text-[#30D158] sm:text-base">
+        <div className="mt-3 flex items-center gap-2 rounded-xl border-2 border-[#30D158] bg-black px-3 py-2 text-xs font-extrabold text-[#30D158] sm:text-sm">
           <ShieldCheck className="h-5 w-5 shrink-0" aria-hidden="true" />
-          <span>100% On-Device • Never uploaded to cloud</span>
+          <span>{t.privacyNotice}</span>
         </div>
 
         <div className="mt-3 flex-1 overflow-y-auto pr-1">
           <label
             htmlFor="contact-name-input"
-            className="block text-lg font-extrabold text-[#FFD60A]"
+            className="block text-base font-extrabold text-[#FFD60A] sm:text-lg"
           >
-            Person’s Name
+            {t.nameLabel}
           </label>
           <input
             id="contact-name-input"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Rahul, Mom, Priya"
+            placeholder={t.namePlaceholder}
             autoComplete="off"
-            className="mt-1.5 min-h-13 w-full rounded-xl border-2 border-white bg-neutral-950 px-4 text-xl font-bold text-white placeholder:text-neutral-500"
+            className="mt-1.5 min-h-13 w-full rounded-xl border-2 border-white bg-neutral-950 px-4 text-lg font-bold text-white placeholder:text-neutral-500 sm:text-xl"
           />
 
           <label className="mt-3 flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border-2 border-white/60 bg-neutral-950 px-3.5 py-2.5">
@@ -167,8 +178,8 @@ export function ContactsModal({
               onChange={(e) => setConsentGranted(e.target.checked)}
               className="h-6 w-6 shrink-0 accent-[#FFD60A]"
             />
-            <span className="text-base font-extrabold text-white sm:text-lg">
-              Explicit Consent Granted
+            <span className="text-sm font-extrabold text-white sm:text-base">
+              {t.consentLabel}
             </span>
           </label>
 
@@ -176,7 +187,7 @@ export function ContactsModal({
             <div
               role="status"
               aria-live="polite"
-              className={`mt-3 flex items-start gap-2 rounded-xl border-2 p-3 text-base font-bold ${
+              className={`mt-3 flex items-start gap-2 rounded-xl border-2 p-3 text-sm font-bold sm:text-base ${
                 status.type === 'success'
                   ? 'border-[#30D158] bg-black text-[#30D158]'
                   : 'border-[#FF3B30] bg-black text-[#FF3B30]'
@@ -196,28 +207,27 @@ export function ContactsModal({
             type="button"
             onClick={() => void handleEnroll()}
             disabled={saving}
-            className="mt-4 flex min-h-14 w-full items-center justify-center gap-2.5 rounded-xl border-2 border-[#FFD60A] bg-[#FFD60A] px-4 text-xl font-black text-black active:scale-95 disabled:opacity-60"
+            className="mt-4 flex min-h-14 w-full items-center justify-center gap-2.5 rounded-xl border-2 border-[#FFD60A] bg-[#FFD60A] px-3 py-2 text-lg font-black leading-tight text-black active:scale-95 disabled:opacity-60 sm:text-xl"
           >
             {saving ? (
-              <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin shrink-0" aria-hidden="true" />
             ) : (
               <Camera className="h-6 w-6 shrink-0" aria-hidden="true" />
             )}
-            <span>
-              {saving ? 'CAPTURING FACE…' : 'CAPTURE & SAVE FACE'}
-            </span>
+            <span>{saving ? t.capturing : t.captureAndSave}</span>
           </button>
 
           <div className="mt-5">
-            <div className="flex items-center gap-2 text-lg font-black text-[#FFD60A]">
-              <UserPlus className="h-5 w-5" aria-hidden="true" />
-              <span>SAVED CONTACTS ({contacts.length})</span>
+            <div className="flex items-center gap-2 text-base font-black text-[#FFD60A] sm:text-lg">
+              <UserPlus className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>
+                {t.savedContactsHeader} ({contacts.length})
+              </span>
             </div>
 
             {contacts.length === 0 ? (
-              <p className="mt-2 rounded-xl border-2 border-white/30 bg-neutral-950 p-3 text-base font-semibold text-neutral-300">
-                No contacts saved yet. Point camera at a person’s face with
-                consent to enroll.
+              <p className="mt-2 rounded-xl border-2 border-white/30 bg-neutral-950 p-3 text-sm font-semibold text-neutral-300 sm:text-base">
+                {t.emptyState}
               </p>
             ) : (
               <ul className="mt-2 space-y-2">
@@ -227,21 +237,21 @@ export function ContactsModal({
                     className="flex items-center justify-between gap-3 rounded-xl border-2 border-white bg-neutral-950 px-3.5 py-2.5"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-xl font-black text-white">
+                      <p className="truncate text-lg font-black text-white sm:text-xl">
                         {contact.name}
                       </p>
                       <p className="text-xs font-bold text-[#30D158]">
-                        Consent Granted • On-Device
+                        {t.consentBadge}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleDelete(contact)}
-                      aria-label={`Delete ${contact.name}`}
-                      className="inline-flex min-h-12 items-center gap-1.5 rounded-xl border-2 border-[#FF3B30] bg-black px-3 text-base font-black text-[#FF3B30] active:scale-95"
+                      aria-label={`${t.deleteBtn} ${contact.name}`}
+                      className="inline-flex min-h-12 shrink-0 items-center gap-1.5 rounded-xl border-2 border-[#FF3B30] bg-black px-3 text-sm font-black text-[#FF3B30] active:scale-95 sm:text-base"
                     >
                       <Trash2 className="h-5 w-5 shrink-0" aria-hidden="true" />
-                      <span>DELETE</span>
+                      <span>{t.deleteBtn}</span>
                     </button>
                   </li>
                 ))}
@@ -253,9 +263,9 @@ export function ContactsModal({
         <button
           type="button"
           onClick={onClose}
-          className="mt-4 min-h-13 w-full rounded-xl border-2 border-white bg-black text-xl font-black text-white active:scale-95"
+          className="mt-4 min-h-13 w-full rounded-xl border-2 border-white bg-black text-lg font-black text-white active:scale-95 sm:text-xl"
         >
-          CLOSE
+          {t.close}
         </button>
       </div>
     </div>

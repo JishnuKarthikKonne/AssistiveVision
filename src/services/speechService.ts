@@ -1,5 +1,12 @@
+import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
-import { DEFAULT_LANGUAGE, type LanguageCode } from '../config/appConfig';
+import { TextToSpeech } from '@capacitor-community/text-to-speech';
+import {
+  DEFAULT_LANGUAGE,
+  getLanguageMeta,
+  type LanguageCode,
+} from '../config/appConfig';
+import { getTranslations } from '../i18n/translations';
 import { soundService } from './soundService';
 
 export const PRIORITY = {
@@ -8,14 +15,26 @@ export const PRIORITY = {
 } as const;
 
 export type SpeechPriority = (typeof PRIORITY)[keyof typeof PRIORITY];
+export type SpeechSource = 'AI_ASSISTANT' | 'SYSTEM';
 
 export type HapticPattern =
   | 'tap'
   | 'scan'
   | 'warning'
   | 'critical'
+  | 'fast_approach'
   | 'success'
   | 'listening';
+
+export const HAPTIC_PATTERNS = {
+  TAP: 'tap',
+  SCAN: 'scan',
+  SUCCESS: 'success',
+  LISTENING: 'listening',
+  OBSTACLE_WARNING: 'warning',
+  OBSTACLE_CRITICAL: 'critical',
+  FAST_APPROACH: 'fast_approach',
+} as const satisfies Record<string, HapticPattern>;
 
 export type VoiceIntent =
   | { type: 'READ_TEXT' }
@@ -23,19 +42,31 @@ export type VoiceIntent =
   | { type: 'RECOGNIZE_FACES' }
   | { type: 'RADAR'; enabled: boolean }
   | { type: 'SONAR'; enabled: boolean }
+  | { type: 'TORCH'; enabled: boolean }
+  | { type: 'WHERE_AM_I' }
+  | { type: 'EMERGENCY_SOS' }
+  | { type: 'MEDICINE_EXPIRY' }
+  | { type: 'COLOR_OUTFIT' }
+  | { type: 'BILL_RECEIPT' }
   | { type: 'SWITCH_CAMERA' }
   | { type: 'SET_LANGUAGE'; language: LanguageCode }
   | { type: 'REPEAT_LAST' }
   | { type: 'STOP_SPEECH' }
   | { type: 'VISUAL_QUESTION'; question: string };
 
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+}
+
+interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  [altIndex: number]: BrowserSpeechRecognitionAlternative;
+}
+
 interface BrowserSpeechRecognitionEvent {
   results: {
-    [index: number]: {
-      [altIndex: number]: {
-        transcript: string;
-      };
-    };
+    length: number;
+    [index: number]: BrowserSpeechRecognitionResult;
   };
 }
 
@@ -66,16 +97,86 @@ interface SpeechQueueItem {
   onEnd?: () => void;
 }
 
+export interface SpeakOptions {
+  lang?: LanguageCode;
+  rate?: number;
+  replaceNormal?: boolean;
+  source?: SpeechSource;
+  onEnd?: () => void;
+}
+
+function splitIntoTtsChunks(text: string, maxLen = 180): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  if (normalized.length <= maxLen) return [normalized];
+
+  const chunks: string[] = [];
+  const sentences = normalized.split(/(?<=[.!?।॥\n])\s+/);
+
+  for (const sentence of sentences) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.length <= maxLen) {
+      const last = chunks[chunks.length - 1];
+      if (last && last.length + 1 + trimmed.length <= maxLen) {
+        chunks[chunks.length - 1] = `${last} ${trimmed}`;
+      } else {
+        chunks.push(trimmed);
+      }
+      continue;
+    }
+
+    // Break extra-long sentences on word boundaries cleanly.
+    const words = trimmed.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      if (word.length > maxLen) {
+        if (current) {
+          chunks.push(current);
+          current = '';
+        }
+        for (let i = 0; i < word.length; i += maxLen) {
+          chunks.push(word.slice(i, i + maxLen));
+        }
+        continue;
+      }
+
+      if (!current) {
+        current = word;
+      } else if (current.length + 1 + word.length <= maxLen) {
+        current = `${current} ${word}`;
+      } else {
+        chunks.push(current);
+        current = word;
+      }
+    }
+    if (current) {
+      chunks.push(current);
+    }
+  }
+
+  return chunks;
+}
+
 export function parseVoiceIntent(transcript: string): VoiceIntent {
   const cleaned = transcript.trim();
-  const normalized = cleaned.toLowerCase().replace(/[?.!,]+$/g, '').trim();
+  const normalized = cleaned.toLowerCase().replace(/[?.!,।]+$/g, '').trim();
 
   if (
     normalized === 'stop' ||
     normalized === 'quiet' ||
     normalized === 'silence' ||
     normalized === 'cancel' ||
-    normalized === 'stop speaking'
+    normalized === 'stop speaking' ||
+    normalized === 'रुको' ||
+    normalized === 'चुप' ||
+    normalized === 'நிறுத்து' ||
+    normalized === 'ఆపు' ||
+    normalized === 'ನಿಲ್ಲಿಸು' ||
+    normalized === 'ಶಾಂತ' ||
+    normalized === 'നിർത്തൂ' ||
+    normalized === 'മിണ്ടാതിരിക്കൂ'
   ) {
     return { type: 'STOP_SPEECH' };
   }
@@ -84,7 +185,15 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized === 'repeat' ||
     normalized === 'repeat that' ||
     normalized === 'say that again' ||
-    normalized === 'say again'
+    normalized === 'say again' ||
+    normalized === 'दोहराओ' ||
+    normalized === 'फिर से बोलो' ||
+    normalized === 'மீண்டும் சொல்' ||
+    normalized === 'మళ్ళీ చెప్పు' ||
+    normalized === 'ಮತ್ತೆ ಹೇಳು' ||
+    normalized === 'ಪುನರಾವರ್ತಿಸು' ||
+    normalized === 'വീണ്ടും പറയൂ' ||
+    normalized === 'ആവർത്തിക്കൂ'
   ) {
     return { type: 'REPEAT_LAST' };
   }
@@ -93,7 +202,12 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized.includes('radar on') ||
     normalized.includes('start radar') ||
     normalized.includes('enable radar') ||
-    normalized.includes('turn on radar')
+    normalized.includes('turn on radar') ||
+    normalized.includes('रडार चालू') ||
+    normalized.includes('ரேடார் ஆன்') ||
+    normalized.includes('రాడార్ ఆన్') ||
+    normalized.includes('ರೇಡಾರ್ ಆನ್') ||
+    normalized.includes('റഡാർ ഓൺ')
   ) {
     return { type: 'RADAR', enabled: true };
   }
@@ -102,7 +216,12 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized.includes('radar off') ||
     normalized.includes('stop radar') ||
     normalized.includes('disable radar') ||
-    normalized.includes('turn off radar')
+    normalized.includes('turn off radar') ||
+    normalized.includes('रडार बंद') ||
+    normalized.includes('ரேடார் ஆஃப்') ||
+    normalized.includes('రాడార్ ఆఫ్') ||
+    normalized.includes('ರೇಡಾರ್ ಆಫ್') ||
+    normalized.includes('റഡാർ ഓഫ്')
   ) {
     return { type: 'RADAR', enabled: false };
   }
@@ -126,6 +245,73 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   }
 
   if (
+    normalized.includes('torch on') ||
+    normalized.includes('flashlight on') ||
+    normalized.includes('turn on torch') ||
+    normalized.includes('turn on flashlight')
+  ) {
+    return { type: 'TORCH', enabled: true };
+  }
+
+  if (
+    normalized.includes('torch off') ||
+    normalized.includes('flashlight off') ||
+    normalized.includes('turn off torch') ||
+    normalized.includes('turn off flashlight')
+  ) {
+    return { type: 'TORCH', enabled: false };
+  }
+
+  if (
+    normalized === 'emergency' ||
+    normalized === 'sos' ||
+    normalized === 'help me' ||
+    normalized === 'emergency sos' ||
+    normalized.includes('send sos')
+  ) {
+    return { type: 'EMERGENCY_SOS' };
+  }
+
+  if (
+    normalized === 'where am i' ||
+    normalized === "where'm i" ||
+    normalized === 'my location' ||
+    normalized.includes('where am i') ||
+    normalized.includes('my current location')
+  ) {
+    return { type: 'WHERE_AM_I' };
+  }
+
+  if (
+    normalized.includes('check expiry') ||
+    normalized.includes('medicine details') ||
+    normalized.includes('is this expired') ||
+    normalized.includes('expiry date') ||
+    normalized === 'check medicine'
+  ) {
+    return { type: 'MEDICINE_EXPIRY' };
+  }
+
+  if (
+    normalized.includes('what color') ||
+    normalized.includes('describe clothes') ||
+    normalized.includes('outfit check') ||
+    normalized.includes('check outfit')
+  ) {
+    return { type: 'COLOR_OUTFIT' };
+  }
+
+  if (
+    normalized.includes('read bill') ||
+    normalized.includes('read receipt') ||
+    normalized.includes('total amount') ||
+    normalized.includes('summarize bill') ||
+    normalized.includes('summarize receipt')
+  ) {
+    return { type: 'BILL_RECEIPT' };
+  }
+
+  if (
     normalized.includes('switch camera') ||
     normalized.includes('change camera') ||
     normalized.includes('flip camera')
@@ -136,7 +322,9 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   if (
     normalized.includes('switch to hindi') ||
     normalized === 'hindi' ||
-    normalized.includes('speak hindi')
+    normalized.includes('speak hindi') ||
+    normalized.includes('हिन्दी') ||
+    normalized.includes('हिंदी')
   ) {
     return { type: 'SET_LANGUAGE', language: 'hi-IN' };
   }
@@ -144,7 +332,8 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   if (
     normalized.includes('switch to tamil') ||
     normalized === 'tamil' ||
-    normalized.includes('speak tamil')
+    normalized.includes('speak tamil') ||
+    normalized.includes('தமிழ்')
   ) {
     return { type: 'SET_LANGUAGE', language: 'ta-IN' };
   }
@@ -152,9 +341,28 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   if (
     normalized.includes('switch to telugu') ||
     normalized === 'telugu' ||
-    normalized.includes('speak telugu')
+    normalized.includes('speak telugu') ||
+    normalized.includes('తెలుగు')
   ) {
     return { type: 'SET_LANGUAGE', language: 'te-IN' };
+  }
+
+  if (
+    normalized.includes('switch to kannada') ||
+    normalized === 'kannada' ||
+    normalized.includes('speak kannada') ||
+    normalized.includes('ಕನ್ನಡ')
+  ) {
+    return { type: 'SET_LANGUAGE', language: 'kn-IN' };
+  }
+
+  if (
+    normalized.includes('switch to malayalam') ||
+    normalized === 'malayalam' ||
+    normalized.includes('speak malayalam') ||
+    normalized.includes('മലയാളം')
+  ) {
+    return { type: 'SET_LANGUAGE', language: 'ml-IN' };
   }
 
   if (
@@ -171,7 +379,18 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized === 'scan text' ||
     normalized === 'read text' ||
     normalized === 'count money' ||
-    normalized === 'count currency'
+    normalized === 'count currency' ||
+    normalized === 'पढ़ो' ||
+    normalized === 'यह पढ़ो' ||
+    normalized === 'படி' ||
+    normalized === 'இதைப் படி' ||
+    normalized === 'చదువు' ||
+    normalized === 'ఇది చదువు' ||
+    normalized === 'ಓದು' ||
+    normalized === 'ಇದನ್ನು ಓದು' ||
+    normalized === 'വായിക്കൂ' ||
+    normalized === 'ഇത് വായിക്കൂ' ||
+    normalized === 'പണം എണ്ണൂ'
   ) {
     return { type: 'READ_TEXT' };
   }
@@ -184,7 +403,15 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized === 'who is this' ||
     normalized === 'who is that' ||
     normalized === 'recognize face' ||
-    normalized === 'recognize faces'
+    normalized === 'recognize faces' ||
+    normalized === 'कौन है' ||
+    normalized === 'यहाँ कौन है' ||
+    normalized === 'யார் அங்கே' ||
+    normalized === 'అక్కడ ఎవరున్నారు' ||
+    normalized === 'ಯಾರು ಅಲ್ಲಿ' ||
+    normalized === 'ಮುಂದೆ ಯಾರು ಇದ್ದಾರೆ' ||
+    normalized === 'ആരാണവിടെ' ||
+    normalized === 'മുന്നിൽ ആരാണ്'
   ) {
     return { type: 'RECOGNIZE_FACES' };
   }
@@ -194,7 +421,14 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized === 'describe scene' ||
     normalized === 'describe surroundings' ||
     normalized === 'what is in front of me' ||
-    normalized === "what's in front of me"
+    normalized === "what's in front of me" ||
+    normalized === 'दृश्य बताओ' ||
+    normalized === 'விவரி' ||
+    normalized === 'వివరించు' ||
+    normalized === 'ವಿವರಿಸು' ||
+    normalized === 'ಸುತ್ತಮುತ್ತ ವಿವರಿಸು' ||
+    normalized === 'വിവരിക്കൂ' ||
+    normalized === 'ചുറ്റുപാട് വിവരിക്കൂ'
   ) {
     return { type: 'DESCRIBE_SCENE' };
   }
@@ -210,6 +444,10 @@ class SpeechService {
   private isSpeaking = false;
   private activePriority: SpeechPriority | null = null;
   private activeUtteranceTimeout: number | null = null;
+  private activeWebAudio: HTMLAudioElement | null = null;
+  private speechGeneration = 0;
+  private cachedVoices: SpeechSynthesisVoice[] = [];
+  private nativeSupportPrompted = new Set<string>();
   private wakeLock: WakeLockSentinel | null = null;
   private recognition: BrowserSpeechRecognition | null = null;
   private isListeningActive = false;
@@ -242,6 +480,8 @@ class SpeechService {
         }
       };
 
+      this.bindWebVoicesListener();
+
       window.addEventListener('pointerdown', handleUnlockGesture, {
         passive: true,
       });
@@ -259,6 +499,46 @@ class SpeechService {
         this.firstUnlockCallbacks.delete(onFirstUnlock);
       }
     };
+  }
+
+  private bindWebVoicesListener(): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return;
+    }
+
+    const loadVoices = () => {
+      try {
+        const list = window.speechSynthesis.getVoices();
+        if (list.length > 0) {
+          this.cachedVoices = list;
+        }
+      } catch {
+        // Ignore voice enumeration failures.
+      }
+    };
+
+    loadVoices();
+
+    try {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+      window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    } catch {
+      // Ignore if speechSynthesis event listener is unavailable.
+    }
+  }
+
+  private getWebVoices(): SpeechSynthesisVoice[] {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        const fresh = window.speechSynthesis.getVoices();
+        if (fresh.length > 0) {
+          this.cachedVoices = fresh;
+        }
+      } catch {
+        // Ignore enumeration errors.
+      }
+    }
+    return this.cachedVoices;
   }
 
   public subscribeAnnouncements(listener: (text: string) => void): () => void {
@@ -288,13 +568,7 @@ class SpeechService {
     await this.requestWakeLock();
 
     if (firstTime) {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.getVoices();
-        } catch {
-          // Ignore if browser blocks voice enumeration.
-        }
-      }
+      this.getWebVoices();
 
       const callbacks = Array.from(this.firstUnlockCallbacks);
       this.firstUnlockCallbacks.clear();
@@ -329,13 +603,20 @@ class SpeechService {
   public speak(
     text: string,
     priority: SpeechPriority = PRIORITY.NORMAL,
-    options?: {
-      lang?: LanguageCode;
-      rate?: number;
-      replaceNormal?: boolean;
-      onEnd?: () => void;
-    },
+    langOverrideOrOptions?: LanguageCode | SpeakOptions,
+    maybeOptions?: SpeakOptions,
   ): void {
+    const options: SpeakOptions =
+      typeof langOverrideOrOptions === 'string'
+        ? { ...(maybeOptions ?? {}), lang: langOverrideOrOptions }
+        : (langOverrideOrOptions ?? {});
+
+    // AI-only speech gate: silently ignore all SYSTEM speech calls.
+    const source: SpeechSource = options.source ?? 'SYSTEM';
+    if (source !== 'AI_ASSISTANT') {
+      return;
+    }
+
     const trimmed = text.trim();
     if (!trimmed) {
       return;
@@ -348,23 +629,22 @@ class SpeechService {
     const item: SpeechQueueItem = {
       text: trimmed,
       priority,
-      lang: options?.lang ?? this.currentLang,
-      rate: options?.rate ?? (priority === PRIORITY.CRITICAL ? 1.12 : 1.02),
-      onEnd: options?.onEnd,
+      lang: options.lang ?? this.currentLang,
+      rate: options.rate ?? 1.0,
+      onEnd: options.onEnd,
     };
 
     if (priority === PRIORITY.CRITICAL) {
-      this.cancelAll();
+      this.stopSpeaking();
       this.queue.unshift(item);
-      this.processQueue();
+      void this.processQueue();
       return;
     }
 
-    if (options?.replaceNormal && this.activePriority !== PRIORITY.CRITICAL) {
-      this.cancelAll();
+    if (options.replaceNormal && this.activePriority !== PRIORITY.CRITICAL) {
+      this.stopSpeaking();
     }
 
-    // Deduplicate identical trailing normal messages to keep speech responsive.
     const last = this.queue[this.queue.length - 1];
     if (last && last.text === item.text && last.priority === PRIORITY.NORMAL) {
       return;
@@ -372,15 +652,33 @@ class SpeechService {
 
     this.queue.push(item);
     if (!this.isSpeaking) {
-      this.processQueue();
+      void this.processQueue();
     }
   }
 
-  public cancelAll(): void {
+  public stopSpeaking(): void {
+    this.speechGeneration += 1;
     this.queue = [];
     this.clearSafetyTimeout();
     this.isSpeaking = false;
     this.activePriority = null;
+
+    if (this.activeWebAudio) {
+      try {
+        this.activeWebAudio.pause();
+        this.activeWebAudio.src = '';
+      } catch {
+        // Ignore audio stop errors.
+      }
+      this.activeWebAudio = null;
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      void TextToSpeech.stop().catch(() => {
+        // Ignore native stop errors if engine wasn't active.
+      });
+      return;
+    }
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -391,6 +689,10 @@ class SpeechService {
     }
   }
 
+  public cancelAll(): void {
+    this.stopSpeaking();
+  }
+
   private clearSafetyTimeout(): void {
     if (this.activeUtteranceTimeout !== null) {
       window.clearTimeout(this.activeUtteranceTimeout);
@@ -398,7 +700,7 @@ class SpeechService {
     }
   }
 
-  private processQueue(): void {
+  private async processQueue(): Promise<void> {
     if (this.isSpeaking || this.queue.length === 0) {
       return;
     }
@@ -408,63 +710,218 @@ class SpeechService {
       return;
     }
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      next.onEnd?.();
-      this.processQueue();
+    this.isSpeaking = true;
+    this.activePriority = next.priority;
+    const generation = this.speechGeneration;
+
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await this.speakNative(next, generation);
+      } else {
+        await this.speakWeb(next, generation);
+      }
+    } catch {
+      // Never allow speech playback errors to crash the UI or queue.
+    }
+
+    if (generation !== this.speechGeneration) {
       return;
     }
 
-    const synth = window.speechSynthesis;
-    const utterance = new SpeechSynthesisUtterance(next.text);
-    utterance.lang = next.lang;
-    utterance.rate = next.rate;
-    utterance.pitch = next.priority === PRIORITY.CRITICAL ? 1.08 : 1.0;
+    this.clearSafetyTimeout();
+    this.isSpeaking = false;
+    this.activePriority = null;
+    next.onEnd?.();
+    void this.processQueue();
+  }
 
+  private async speakNative(
+    item: SpeechQueueItem,
+    generation: number,
+  ): Promise<void> {
     try {
-      const voices = synth.getVoices();
-      const targetExact = next.lang.toLowerCase();
-      const baseLang = targetExact.split('-')[0];
-      const matchedVoice =
-        voices.find((v) => v.lang.toLowerCase() === targetExact) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith(`${baseLang}-`)) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith(baseLang));
+      if (item.priority === PRIORITY.CRITICAL) {
+        await TextToSpeech.stop().catch(() => {});
+        if (generation !== this.speechGeneration) return;
+      }
+
+      let supported = true;
+      try {
+        const check = await TextToSpeech.isLanguageSupported({
+          lang: item.lang,
+        });
+        supported = check.supported;
+      } catch {
+        supported = true;
+      }
+
+      if (generation !== this.speechGeneration) return;
+
+      if (!supported) {
+        const langName = getLanguageMeta(item.lang).name;
+        if (!this.nativeSupportPrompted.has(item.lang)) {
+          this.nativeSupportPrompted.add(item.lang);
+          await TextToSpeech.speak({
+            text: `Please download the ${langName} voice pack in Android Text-to-Speech settings`,
+            lang: 'en-US',
+            rate: 1.0,
+            pitch: 1.0,
+            volume: 1.0,
+            queueStrategy: 1,
+          });
+        }
+        return;
+      }
+
+      await TextToSpeech.speak({
+        text: item.text,
+        lang: item.lang,
+        rate: 1.0,
+        pitch: 1.0,
+        volume: 1.0,
+        queueStrategy: 1,
+      });
+    } catch {
+      // Safe fallback if native TTS service disconnects or is busy.
+    }
+  }
+
+  private findWebVoice(lang: LanguageCode): SpeechSynthesisVoice | null {
+    const voices = this.getWebVoices();
+    if (voices.length === 0) {
+      return null;
+    }
+    const targetExact = lang.toLowerCase();
+    const baseLang = targetExact.split('-')[0];
+    return (
+      voices.find((v) => v.lang.toLowerCase() === targetExact) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith(`${baseLang}-`)) ??
+      voices.find((v) => v.lang.toLowerCase() === baseLang) ??
+      null
+    );
+  }
+
+  private async speakWeb(
+    item: SpeechQueueItem,
+    generation: number,
+  ): Promise<void> {
+    const baseLang = item.lang.split('-')[0].toLowerCase();
+    const hasNonLatin = Array.from(item.text).some(
+      (ch) => ch.charCodeAt(0) > 0x024f,
+    );
+    const matchedVoice = this.findWebVoice(item.lang);
+
+    // Never pass non-Latin text (kn, ml, ta, te, hi) to an English voice.
+    if (
+      matchedVoice ||
+      (baseLang === 'en' && !hasNonLatin && typeof window !== 'undefined' && 'speechSynthesis' in window)
+    ) {
+      await this.speakViaWebSynthesis(item, matchedVoice, generation);
+      return;
+    }
+
+    await this.speakViaGoogleTtsAudio(item.text, baseLang, generation);
+  }
+
+  private speakViaWebSynthesis(
+    item: SpeechQueueItem,
+    matchedVoice: SpeechSynthesisVoice | null,
+    generation: number,
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        resolve();
+        return;
+      }
+
+      const synth = window.speechSynthesis;
+      const utterance = new SpeechSynthesisUtterance(item.text);
+      utterance.lang = item.lang;
+      utterance.rate = item.rate;
+      utterance.pitch = item.priority === PRIORITY.CRITICAL ? 1.08 : 1.0;
+
       if (matchedVoice) {
         utterance.voice = matchedVoice;
       }
-    } catch {
-      // Fall back to default platform voice.
+
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        this.clearSafetyTimeout();
+        resolve();
+      };
+
+      utterance.onend = finish;
+      utterance.onerror = finish;
+
+      const estimatedMs = Math.max(
+        2500,
+        Math.min(35000, item.text.length * 100),
+      );
+      this.activeUtteranceTimeout = window.setTimeout(finish, estimatedMs);
+
+      try {
+        if (generation !== this.speechGeneration) {
+          finish();
+          return;
+        }
+        if (synth.paused) {
+          synth.resume();
+        }
+        synth.speak(utterance);
+      } catch {
+        finish();
+      }
+    });
+  }
+
+  private async speakViaGoogleTtsAudio(
+    text: string,
+    twoLetterLang: string,
+    generation: number,
+  ): Promise<void> {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+      return;
     }
 
-    this.isSpeaking = true;
-    this.activePriority = next.priority;
-    let settled = false;
-
-    const finish = () => {
-      if (settled) {
+    const chunks = splitIntoTtsChunks(text, 180);
+    for (const chunk of chunks) {
+      if (generation !== this.speechGeneration) {
         return;
       }
-      settled = true;
-      this.clearSafetyTimeout();
-      this.isSpeaking = false;
-      this.activePriority = null;
-      next.onEnd?.();
-      this.processQueue();
-    };
 
-    utterance.onend = finish;
-    utterance.onerror = finish;
+      await new Promise<void>((resolve) => {
+        const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(
+          twoLetterLang,
+        )}&q=${encodeURIComponent(chunk)}`;
 
-    // Guard against Chromium/WebView speechSynthesis stalls where onend never fires.
-    const estimatedMs = Math.max(2500, Math.min(35000, next.text.length * 100));
-    this.activeUtteranceTimeout = window.setTimeout(finish, estimatedMs);
+        const audio = new Audio();
+        audio.setAttribute('referrerpolicy', 'no-referrer');
+        audio.src = url;
+        this.activeWebAudio = audio;
+        let settled = false;
 
-    try {
-      if (synth.paused) {
-        synth.resume();
-      }
-      synth.speak(utterance);
-    } catch {
-      finish();
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          this.clearSafetyTimeout();
+          if (this.activeWebAudio === audio) {
+            this.activeWebAudio = null;
+          }
+          resolve();
+        };
+
+        audio.onended = finish;
+        audio.onerror = finish;
+
+        const timeoutMs = Math.max(3000, Math.min(18000, chunk.length * 110));
+        this.activeUtteranceTimeout = window.setTimeout(finish, timeoutMs);
+
+        audio.play().catch(() => {
+          finish();
+        });
+      });
     }
   }
 
@@ -489,33 +946,34 @@ class SpeechService {
 
   public startListening(options: {
     lang?: LanguageCode;
+    onInterim?: (transcript: string) => void;
     onResult: (transcript: string) => void;
     onError?: (message: string) => void;
     onEnd?: () => void;
   }): boolean {
+    const activeLang = options.lang ?? this.currentLang;
+    const ann = getTranslations(activeLang).announcements;
     const Ctor = this.getSpeechRecognitionCtor();
     if (!Ctor) {
-      options.onError?.(
-        'Voice recognition is not supported in this browser.',
-      );
+      options.onError?.(ann.voiceUnavailable);
       options.onEnd?.();
       return false;
     }
 
     this.stopListening();
 
-    // Pause non-critical TTS before opening the microphone so TTS doesn't leak into STT.
     if (this.activePriority !== PRIORITY.CRITICAL) {
-      this.cancelAll();
+      this.stopSpeaking();
     }
 
     const recognition = new Ctor();
-    recognition.lang = options.lang ?? this.currentLang;
-    recognition.interimResults = false;
+    recognition.lang = activeLang;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
     recognition.continuous = false;
 
     let handledResult = false;
+    let latestTranscript = '';
     let ended = false;
 
     const finalizeEnd = () => {
@@ -525,41 +983,68 @@ class SpeechService {
       if (this.recognition === recognition) {
         this.recognition = null;
       }
+      if (!handledResult && latestTranscript) {
+        handledResult = true;
+        options.onResult(latestTranscript);
+      }
       options.onEnd?.();
     };
 
     recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? '';
-      if (transcript) {
+      let combined = '';
+      let isFinal = false;
+      for (let i = 0; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        if (res?.[0]?.transcript) {
+          combined += res[0].transcript;
+        }
+        if (res?.isFinal) {
+          isFinal = true;
+        }
+      }
+
+      const trimmed = combined.trim();
+      if (!trimmed) return;
+
+      latestTranscript = trimmed;
+      options.onInterim?.(trimmed);
+
+      if (isFinal && !handledResult) {
         handledResult = true;
-        options.onResult(transcript);
+        options.onResult(trimmed);
       }
     };
 
     recognition.onerror = (event) => {
       const code = event.error;
       if (code === 'aborted') {
-        finalizeEnd();
+        ended = true;
+        this.isListeningActive = false;
+        if (this.recognition === recognition) {
+          this.recognition = null;
+        }
+        options.onEnd?.();
         return;
       }
       const message =
         code === 'not-allowed' || code === 'service-not-allowed'
-          ? 'Microphone permission denied. Please allow microphone access.'
+          ? ann.micDenied
           : code === 'no-speech'
-            ? 'No speech heard. Tap Voice Assistant and try again.'
+            ? ann.noSpeechHeard
             : code === 'audio-capture'
-              ? 'No microphone detected on this device.'
-              : 'Could not recognize voice command. Please try again.';
+              ? ann.noMicDetected
+              : ann.voiceError;
+      ended = true;
+      this.isListeningActive = false;
+      if (this.recognition === recognition) {
+        this.recognition = null;
+      }
       options.onError?.(message);
-      finalizeEnd();
+      options.onEnd?.();
     };
 
     recognition.onend = () => {
-      if (!handledResult && !ended) {
-        finalizeEnd();
-      } else {
-        finalizeEnd();
-      }
+      finalizeEnd();
     };
 
     try {
@@ -570,7 +1055,7 @@ class SpeechService {
     } catch {
       this.isListeningActive = false;
       this.recognition = null;
-      options.onError?.('Unable to start microphone listening.');
+      options.onError?.(ann.voiceError);
       options.onEnd?.();
       return false;
     }
@@ -586,6 +1071,10 @@ class SpeechService {
       this.recognition = null;
     }
     this.isListeningActive = false;
+  }
+
+  public vibrate(pattern: HapticPattern): void {
+    void this.triggerHaptic(pattern);
   }
 
   public async triggerHaptic(pattern: HapticPattern): Promise<void> {
@@ -625,6 +1114,10 @@ class SpeechService {
           await Haptics.notification({ type: NotificationType.Error });
           vibrateFallback([140, 50, 140, 50, 180]);
           break;
+        case 'fast_approach':
+          vibrateFallback([200, 60, 200, 60, 250]);
+          await Haptics.vibrate({ duration: 250 });
+          break;
       }
     } catch {
       switch (pattern) {
@@ -645,6 +1138,9 @@ class SpeechService {
           break;
         case 'critical':
           vibrateFallback([140, 50, 140, 50, 180]);
+          break;
+        case 'fast_approach':
+          vibrateFallback([200, 60, 200, 60, 250]);
           break;
       }
     }

@@ -20,10 +20,31 @@
     overflow: hidden;
     background-color: #000000;
     color: #ffffff;
-    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-family:
+      system-ui,
+      -apple-system,
+      'Segoe UI',
+      Roboto,
+      'Noto Sans Devanagari',
+      'Noto Sans Tamil',
+      'Noto Sans Telugu',
+      'Noto Sans Kannada',
+      'Noto Sans Malayalam',
+      Helvetica,
+      Arial,
+      sans-serif;
+    line-height: 1.25;
     -webkit-tap-highlight-color: transparent;
     user-select: none;
     touch-action: manipulation;
+  }
+
+  button,
+  span,
+  p,
+  h1,
+  h2 {
+    overflow-wrap: break-word;
   }
 
   *:focus-visible {

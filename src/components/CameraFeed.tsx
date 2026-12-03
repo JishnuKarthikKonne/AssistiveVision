@@ -7,16 +7,27 @@ import {
   useState,
 } from 'react';
 import { Camera, RefreshCw } from 'lucide-react';
-import { RADAR_CONFIG } from '../config/appConfig';
+import {
+  RADAR_CONFIG,
+  TORCH_CONFIG,
+  type LanguageCode,
+} from '../config/appConfig';
+import { getTranslations, translateObjectLabel } from '../i18n/translations';
 import type {
   DetectedObstacle,
   Lane,
   LaneSummary,
 } from '../services/obstacleService';
+import { soundService } from '../services/soundService';
+import { HAPTIC_PATTERNS, speechService } from '../services/speechService';
+import { torchService } from '../services/torchService';
+
+export type CameraStatus = 'STARTING' | 'READY' | 'ERROR';
 
 export interface CameraInfo {
   label: string;
   count: number;
+  status: CameraStatus;
   ready: boolean;
   error: string | null;
 }
@@ -26,13 +37,52 @@ export interface CameraFeedHandle {
   captureFrame: () => string | null;
   getVideoElement: () => HTMLVideoElement | null;
   retryCamera: () => Promise<void>;
+  setAutoTorch: (enabled: boolean) => void;
+  toggleTorch: () => Promise<boolean>;
+  setTorchEnabled: (enabled: boolean) => Promise<boolean>;
 }
 
 interface CameraFeedProps {
   radarActive: boolean;
+  isScanning?: boolean;
+  autoTorchEnabled?: boolean;
+  language: LanguageCode;
   obstacles: DetectedObstacle[];
   lanes: Record<Lane, LaneSummary>;
   onCameraChange?: (info: CameraInfo) => void;
+  onTorchChange?: (torchOn: boolean) => void;
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  errorMessage: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const err = new Error(errorMessage);
+      err.name = 'TimeoutError';
+      reject(err);
+    }, ms);
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (reason: unknown) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(reason);
+      },
+    );
+  });
 }
 
 function formatCameraLabel(
@@ -55,33 +105,201 @@ function formatCameraLabel(
   return `Camera ${index + 1}`;
 }
 
+function mapCameraError(
+  err: unknown,
+  language: LanguageCode,
+): { message: string; fatalPermission: boolean } {
+  const c = getTranslations(language).camera;
+  const errName = err instanceof Error ? err.name : '';
+
+  if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+    return { message: c.permissionDenied, fatalPermission: true };
+  }
+  if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+    return { message: c.cameraBusy, fatalPermission: false };
+  }
+  if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+    return { message: c.noCamera, fatalPermission: false };
+  }
+  if (errName === 'TimeoutError') {
+    return { message: c.timedOut, fatalPermission: false };
+  }
+  if (errName === 'SecurityError') {
+    return { message: c.requiresHttps, fatalPermission: true };
+  }
+  return {
+    message: c.unableToStart,
+    fatalPermission: false,
+  };
+}
+
+/**
+ * Resolves once video.videoWidth > 0 using immediate check, metadata events, and 100ms polling
+ * up to 3000ms so the camera never hangs indefinitely.
+ */
+function waitForVideoDimensions(videoEl: HTMLVideoElement): Promise<boolean> {
+  if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+    return Promise.resolve(true);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let pollId = 0;
+    let timeoutId = 0;
+
+    const cleanup = () => {
+      videoEl.removeEventListener('loadedmetadata', checkReady);
+      videoEl.removeEventListener('canplay', checkReady);
+      if (pollId) window.clearInterval(pollId);
+      if (timeoutId) window.clearTimeout(timeoutId);
+    };
+
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ready);
+    };
+
+    const checkReady = () => {
+      if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+        finish(true);
+      }
+    };
+
+    videoEl.addEventListener('loadedmetadata', checkReady);
+    videoEl.addEventListener('canplay', checkReady);
+    pollId = window.setInterval(checkReady, 100);
+    timeoutId = window.setTimeout(() => {
+      finish(videoEl.videoWidth > 0 && videoEl.videoHeight > 0);
+    }, 3000);
+  });
+}
+
 export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
-  function CameraFeed({ radarActive, obstacles, lanes, onCameraChange }, ref) {
+  function CameraFeed(
+    {
+      radarActive,
+      isScanning = false,
+      autoTorchEnabled = true,
+      language,
+      obstacles,
+      lanes,
+      onCameraChange,
+      onTorchChange,
+    },
+    ref,
+  ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const streamRef = useRef<MediaStream | null>(null);
+    const activeStreamRef = useRef<MediaStream | null>(null);
     const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const isEffectCancelledRef = useRef<boolean>(false);
+    const cameraStatusRef = useRef<CameraStatus>('STARTING');
+    const startingRef = useRef<boolean>(false);
+    const languageRef = useRef<LanguageCode>(language);
+    const autoTorchRef = useRef<boolean>(autoTorchEnabled);
+    const manualTorchOverrideRef = useRef<boolean | null>(null);
 
     const devicesRef = useRef<MediaDeviceInfo[]>([]);
     const activeIndexRef = useRef<number>(0);
     const facingRef = useRef<'environment' | 'user'>('environment');
 
-    const [cameraReady, setCameraReady] = useState(false);
+    const [cameraStatus, setCameraStatus] = useState<CameraStatus>('STARTING');
     const [cameraError, setCameraError] = useState<string | null>(null);
     const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
 
+    useEffect(() => {
+      languageRef.current = language;
+    }, [language]);
+
+    useEffect(() => {
+      autoTorchRef.current = autoTorchEnabled;
+    }, [autoTorchEnabled]);
+
+    const applyTorchState = useCallback(
+      async (enabled: boolean) => {
+        const applied = await torchService.setTorch(
+          activeStreamRef.current,
+          enabled,
+        );
+        if (applied || !enabled) {
+          onTorchChange?.(torchService.isTorchOn());
+        }
+        return applied;
+      },
+      [onTorchChange],
+    );
+
+    // Sample average frame luminance every 1.5s for automatic low-light torch control.
+    useEffect(() => {
+      if (cameraStatus !== 'READY') {
+        return;
+      }
+
+      const evaluateTorch = () => {
+        if (manualTorchOverrideRef.current !== null) {
+          return;
+        }
+
+        const activeMode = radarActive || isScanning;
+        if (!autoTorchRef.current || !activeMode) {
+          if (torchService.isTorchOn()) {
+            void applyTorchState(false);
+          }
+          return;
+        }
+
+        const luma = torchService.sampleAverageLuminance(videoRef.current);
+        if (luma === null) return;
+
+        if (!torchService.isTorchOn() && luma < TORCH_CONFIG.darkLuminanceThreshold) {
+          void applyTorchState(true);
+        } else if (
+          torchService.isTorchOn() &&
+          luma > TORCH_CONFIG.brightLuminanceThreshold
+        ) {
+          void applyTorchState(false);
+        }
+      };
+
+      evaluateTorch();
+      const intervalId = window.setInterval(
+        evaluateTorch,
+        TORCH_CONFIG.sampleIntervalMs,
+      );
+
+      return () => {
+        window.clearInterval(intervalId);
+      };
+    }, [applyTorchState, cameraStatus, isScanning, radarActive]);
+
+    const updateStatus = useCallback(
+      (nextStatus: CameraStatus, errorMsg: string | null) => {
+        cameraStatusRef.current = nextStatus;
+        setCameraStatus(nextStatus);
+        setCameraError(errorMsg);
+      },
+      [],
+    );
+
     const stopCurrentStream = useCallback(() => {
-      if (streamRef.current) {
-        for (const track of streamRef.current.getTracks()) {
+      if (torchService.isTorchOn()) {
+        void torchService.setTorch(activeStreamRef.current, false);
+        onTorchChange?.(false);
+      }
+      manualTorchOverrideRef.current = null;
+      if (activeStreamRef.current) {
+        for (const track of activeStreamRef.current.getTracks()) {
           track.stop();
         }
-        streamRef.current = null;
+        activeStreamRef.current = null;
       }
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
-    }, []);
+    }, [onTorchChange]);
 
     const refreshDevices = useCallback(async (activeDeviceId?: string) => {
       if (!navigator.mediaDevices?.enumerateDevices) {
@@ -89,7 +307,9 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       }
       try {
         const allDevices = await navigator.mediaDevices.enumerateDevices();
-        const videoDevices = allDevices.filter((d) => d.kind === 'videoinput');
+        const videoDevices = allDevices.filter(
+          (d) => d.kind === 'videoinput' && d.deviceId.trim().length > 0,
+        );
         devicesRef.current = videoDevices;
         if (activeDeviceId) {
           const foundIdx = videoDevices.findIndex(
@@ -105,102 +325,236 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       }
     }, []);
 
-    const startStream = useCallback(
-      async (constraints: MediaStreamConstraints): Promise<CameraInfo> => {
-        if (!navigator.mediaDevices?.getUserMedia) {
+    const startCameraWithFallback = useCallback(
+      async (options?: {
+        selectedDeviceId?: string;
+        preferredFacing?: 'environment' | 'user';
+        isCancelled?: () => boolean;
+        speakOnError?: boolean;
+      }): Promise<CameraInfo> => {
+        const lang = languageRef.current;
+        const c = getTranslations(lang).camera;
+        const cancelled = () =>
+          Boolean(options?.isCancelled?.() || isEffectCancelledRef.current);
+
+        if (
+          typeof window === 'undefined' ||
+          !window.isSecureContext ||
+          !navigator.mediaDevices?.getUserMedia
+        ) {
           const info: CameraInfo = {
-            label: 'No Camera API',
+            label: 'Camera Unavailable',
             count: 0,
+            status: 'ERROR',
             ready: false,
-            error: 'Camera API unavailable in this browser.',
+            error: c.requiresHttps,
           };
-          setCameraReady(false);
-          setCameraError(info.error);
-          onCameraChange?.(info);
+          if (!cancelled()) {
+            updateStatus('ERROR', c.requiresHttps);
+            onCameraChange?.(info);
+            if (options?.speakOnError) {
+              soundService.playAlert();
+              speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+            }
+          }
           return info;
         }
 
+        startingRef.current = true;
         stopCurrentStream();
 
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia(constraints);
-          streamRef.current = stream;
+        if (!cancelled()) {
+          updateStatus('STARTING', null);
+          onCameraChange?.({
+            label: c.startingCamera,
+            count: devicesRef.current.length,
+            status: 'STARTING',
+            ready: false,
+            error: null,
+          });
+        }
 
-          const videoEl = videoRef.current;
-          if (videoEl) {
-            videoEl.srcObject = stream;
-            await videoEl.play().catch(() => {
-              // Autoplay may resolve asynchronously once metadata arrives.
-            });
+        const facing = options?.preferredFacing ?? facingRef.current;
+        const selectedId = options?.selectedDeviceId?.trim() ?? '';
+
+        // Clean 3-tier constraint fallback chain.
+        const constraintChain: MediaStreamConstraints[] = [];
+        if (selectedId.length > 0) {
+          constraintChain.push({
+            video: { deviceId: { exact: selectedId } },
+            audio: false,
+          });
+        }
+        constraintChain.push({
+          video: { facingMode: { ideal: facing } },
+          audio: false,
+        });
+        constraintChain.push({
+          video: true,
+          audio: false,
+        });
+
+        let lastError: unknown = null;
+
+        try {
+          for (let i = 0; i < constraintChain.length; i += 1) {
+            if (cancelled()) {
+              return {
+                label: 'Camera Cancelled',
+                count: devicesRef.current.length,
+                status: 'STARTING',
+                ready: false,
+                error: null,
+              };
+            }
+
+            try {
+              const stream = await withTimeout(
+                navigator.mediaDevices.getUserMedia(constraintChain[i]),
+                5000,
+                'Camera startup timed out',
+              );
+
+              if (cancelled()) {
+                for (const track of stream.getTracks()) {
+                  track.stop();
+                }
+                return {
+                  label: 'Camera Cancelled',
+                  count: devicesRef.current.length,
+                  status: 'STARTING',
+                  ready: false,
+                  error: null,
+                };
+              }
+
+              activeStreamRef.current = stream;
+
+              const videoEl = videoRef.current;
+              if (!videoEl) {
+                stopCurrentStream();
+                break;
+              }
+
+              videoEl.srcObject = stream;
+              try {
+                await withTimeout(
+                  videoEl.play(),
+                  3000,
+                  'Camera startup timed out',
+                );
+              } catch {
+                // Continue to dimension check even if autoplay promise rejects.
+              }
+
+              const hasDimensions = await waitForVideoDimensions(videoEl);
+
+              if (cancelled()) {
+                stopCurrentStream();
+                return {
+                  label: 'Camera Cancelled',
+                  count: devicesRef.current.length,
+                  status: 'STARTING',
+                  ready: false,
+                  error: null,
+                };
+              }
+
+              if (hasDimensions && videoEl.videoWidth > 0) {
+                const track = stream.getVideoTracks()[0];
+                const settings = track?.getSettings();
+                const devices = await refreshDevices(settings?.deviceId);
+                const idx = activeIndexRef.current;
+                const activeDevice = devices[idx];
+                const label =
+                  track?.label || formatCameraLabel(activeDevice, idx, facing);
+
+                const info: CameraInfo = {
+                  label,
+                  count: Math.max(1, devices.length),
+                  status: 'READY',
+                  ready: true,
+                  error: null,
+                };
+                updateStatus('READY', null);
+                onCameraChange?.(info);
+                return info;
+              }
+
+              const timeoutErr = new Error('Camera startup timed out');
+              timeoutErr.name = 'TimeoutError';
+              lastError = timeoutErr;
+              stopCurrentStream();
+            } catch (err) {
+              lastError = err;
+              const mapped = mapCameraError(err, languageRef.current);
+              if (mapped.fatalPermission) {
+                break;
+              }
+            }
           }
 
-          const track = stream.getVideoTracks()[0];
-          const settings = track?.getSettings();
-          const devices = await refreshDevices(settings?.deviceId);
-          const idx = activeIndexRef.current;
-          const activeDevice = devices[idx];
-          const label =
-            track?.label ||
-            formatCameraLabel(activeDevice, idx, facingRef.current);
-
-          const info: CameraInfo = {
-            label,
-            count: Math.max(1, devices.length),
-            ready: true,
-            error: null,
-          };
-          setCameraReady(true);
-          setCameraError(null);
-          onCameraChange?.(info);
-          return info;
-        } catch (err) {
-          const errName = err instanceof Error ? err.name : '';
-          const message =
-            errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
-              ? 'Camera permission denied. Tap Retry to allow camera access.'
-              : errName === 'NotFoundError' ||
-                  errName === 'DevicesNotFoundError'
-                ? 'No camera hardware detected on this device.'
-                : 'Unable to start camera stream.';
-
-          const info: CameraInfo = {
+          const mapped = mapCameraError(lastError, languageRef.current);
+          const failInfo: CameraInfo = {
             label: 'Camera Off',
             count: devicesRef.current.length,
+            status: 'ERROR',
             ready: false,
-            error: message,
+            error: mapped.message,
           };
-          setCameraReady(false);
-          setCameraError(message);
-          onCameraChange?.(info);
-          return info;
+
+          if (!cancelled()) {
+            updateStatus('ERROR', mapped.message);
+            onCameraChange?.(failInfo);
+            if (options?.speakOnError !== false) {
+              soundService.playAlert();
+              speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+            }
+          }
+
+          return failInfo;
+        } finally {
+          startingRef.current = false;
         }
       },
-      [onCameraChange, refreshDevices, stopCurrentStream],
+      [onCameraChange, refreshDevices, stopCurrentStream, updateStatus],
     );
 
-    const startDefaultCamera = useCallback(async () => {
-      facingRef.current = 'environment';
-      return startStream({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
-    }, [startStream]);
-
     useEffect(() => {
-      let mounted = true;
-      const timer = window.setTimeout(() => {
-        if (mounted) {
-          void startDefaultCamera();
+      let isCancelled = false;
+      isEffectCancelledRef.current = false;
+
+      facingRef.current = 'environment';
+      void startCameraWithFallback({
+        preferredFacing: 'environment',
+        isCancelled: () => isCancelled,
+        speakOnError: true,
+      });
+
+      const maybeAutoRetry = () => {
+        if (
+          isCancelled ||
+          startingRef.current ||
+          cameraStatusRef.current === 'READY'
+        ) {
+          return;
         }
-      }, 0);
+        void startCameraWithFallback({
+          preferredFacing: facingRef.current,
+          isCancelled: () => isCancelled,
+          speakOnError: false,
+        });
+      };
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          maybeAutoRetry();
+        }
+      };
 
       const handleDeviceChange = () => {
         void refreshDevices().then((devices) => {
-          if (!mounted || devices.length === 0) return;
+          if (isCancelled || devices.length === 0) return;
           const current = devices[activeIndexRef.current];
           onCameraChange?.({
             label: formatCameraLabel(
@@ -209,27 +563,39 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
               facingRef.current,
             ),
             count: devices.length,
-            ready: Boolean(streamRef.current),
+            status: activeStreamRef.current ? 'READY' : cameraStatusRef.current,
+            ready: Boolean(activeStreamRef.current),
             error: null,
           });
         });
       };
 
+      window.addEventListener('focus', maybeAutoRetry);
+      window.addEventListener('native-permissions-granted', maybeAutoRetry);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
       navigator.mediaDevices?.addEventListener?.(
         'devicechange',
         handleDeviceChange,
       );
 
       return () => {
-        mounted = false;
-        window.clearTimeout(timer);
+        isCancelled = true;
+        isEffectCancelledRef.current = true;
+        window.removeEventListener('focus', maybeAutoRetry);
+        window.removeEventListener('native-permissions-granted', maybeAutoRetry);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         navigator.mediaDevices?.removeEventListener?.(
           'devicechange',
           handleDeviceChange,
         );
         stopCurrentStream();
       };
-    }, [onCameraChange, refreshDevices, startDefaultCamera, stopCurrentStream]);
+    }, [
+      onCameraChange,
+      refreshDevices,
+      startCameraWithFallback,
+      stopCurrentStream,
+    ]);
 
     useEffect(() => {
       const container = containerRef.current;
@@ -257,26 +623,20 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
             const nextIndex = (activeIndexRef.current + 1) % devices.length;
             activeIndexRef.current = nextIndex;
             const targetDevice = devices[nextIndex];
-            return startStream({
-              video: {
-                deviceId: { exact: targetDevice.deviceId },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              },
-              audio: false,
-            });
+            if (targetDevice?.deviceId) {
+              return startCameraWithFallback({
+                selectedDeviceId: targetDevice.deviceId,
+                speakOnError: true,
+              });
+            }
           }
 
           const nextFacing =
             facingRef.current === 'environment' ? 'user' : 'environment';
           facingRef.current = nextFacing;
-          return startStream({
-            video: {
-              facingMode: { ideal: nextFacing },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            },
-            audio: false,
+          return startCameraWithFallback({
+            preferredFacing: nextFacing,
+            speakOnError: true,
           });
         },
 
@@ -285,8 +645,8 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           if (
             !video ||
             video.readyState < 2 ||
-            video.videoWidth === 0 ||
-            video.videoHeight === 0
+            video.videoWidth <= 0 ||
+            video.videoHeight <= 0
           ) {
             return null;
           }
@@ -297,6 +657,9 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           );
           const scale = targetWidth / video.videoWidth;
           const targetHeight = Math.round(video.videoHeight * scale);
+          if (targetWidth <= 0 || targetHeight <= 0) {
+            return null;
+          }
 
           let offscreen = captureCanvasRef.current;
           if (!offscreen) {
@@ -310,22 +673,47 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           if (!ctx) return null;
 
           ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
-          return offscreen.toDataURL(
+          const dataUrl = offscreen.toDataURL(
             'image/jpeg',
             RADAR_CONFIG.captureJpegQuality,
           );
+          return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
         },
 
         getVideoElement: () => videoRef.current,
 
         retryCamera: async () => {
-          await startDefaultCamera();
+          await startCameraWithFallback({
+            preferredFacing: facingRef.current,
+            speakOnError: true,
+          });
+        },
+
+        setAutoTorch: (enabled: boolean) => {
+          autoTorchRef.current = enabled;
+          manualTorchOverrideRef.current = null;
+          if (!enabled && torchService.isTorchOn()) {
+            void applyTorchState(false);
+          }
+        },
+
+        toggleTorch: async () => {
+          const next = !torchService.isTorchOn();
+          manualTorchOverrideRef.current = next ? true : null;
+          await applyTorchState(next);
+          return torchService.isTorchOn();
+        },
+
+        setTorchEnabled: async (enabled: boolean) => {
+          manualTorchOverrideRef.current = enabled ? true : null;
+          await applyTorchState(enabled);
+          return torchService.isTorchOn();
         },
       }),
-      [refreshDevices, startDefaultCamera, startStream],
+      [applyTorchState, refreshDevices, startCameraWithFallback],
     );
 
-    // Draw high-contrast 3-lane navigation grid and object bounding boxes aligned with object-cover.
+    // Draw high-contrast 3-lane navigation grid and localized bounding boxes aligned with object-cover.
     useEffect(() => {
       const canvas = canvasRef.current;
       const video = videoRef.current;
@@ -355,7 +743,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         return;
       }
 
-      // Draw 3-lane grid lines at 34% and 66% width.
+      const t = getTranslations(language);
       const leftDivider = cw * 0.34;
       const rightDivider = cw * 0.66;
 
@@ -370,7 +758,6 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Highlight blocked lanes at the bottom edge for quick peripheral visibility.
       const laneBounds: Array<{ lane: Lane; x: number; w: number }> = [
         { lane: 'LEFT', x: 0, w: leftDivider },
         { lane: 'CENTER', x: leftDivider, w: rightDivider - leftDivider },
@@ -415,18 +802,23 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           ctx.lineWidth = obstacle.tier === 'CRITICAL' ? 4 : 3;
           ctx.strokeRect(dx, dy, dw, dh);
 
-          const tierTag =
+          const localizedObj = translateObjectLabel(
+            obstacle.label,
+            language,
+          ).toUpperCase();
+          const tierTag = (
             obstacle.tier === 'CRITICAL'
-              ? 'VERY CLOSE'
+              ? t.radar.veryClose
               : obstacle.tier === 'WARNING'
-                ? 'NEARBY'
-                : 'AHEAD';
-          const tagText = `${obstacle.label.toUpperCase()} • ${tierTag}`;
+                ? t.radar.nearby
+                : t.radar.aheadTag
+          ).toUpperCase();
+          const tagText = `${localizedObj} • ${tierTag}`;
 
-          ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+          ctx.font = '700 13px system-ui, -apple-system, sans-serif';
           const textWidth = ctx.measureText(tagText).width;
           const pillW = textWidth + 16;
-          const pillH = 26;
+          const pillH = 24;
           const pillX = Math.max(4, Math.min(cw - pillW - 4, dx));
           const pillY = Math.max(4, dy - pillH - 2);
 
@@ -443,7 +835,9 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       }
 
       ctx.restore();
-    }, [containerSize, lanes, obstacles, radarActive]);
+    }, [containerSize, lanes, language, obstacles, radarActive]);
+
+    const t = getTranslations(language);
 
     return (
       <div
@@ -457,7 +851,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           muted
           aria-label="Live camera preview"
           className={`h-full w-full object-cover transition-opacity duration-200 ${
-            cameraReady ? 'opacity-100' : 'opacity-0'
+            cameraStatus === 'READY' ? 'opacity-100' : 'opacity-0'
           }`}
         />
 
@@ -467,28 +861,35 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
 
-        {!cameraReady && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/95 px-6 text-center">
-            <Camera
-              className="h-10 w-10 text-[#FFD60A]"
-              aria-hidden="true"
-            />
-            <p className="text-xl font-bold text-white">
-              {cameraError ?? 'Starting camera…'}
-            </p>
-            {cameraError && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void startDefaultCamera();
-                }}
-                className="inline-flex min-h-12 items-center gap-2 rounded-xl border-2 border-[#FFD60A] bg-black px-5 py-2 text-lg font-extrabold text-[#FFD60A] active:scale-95"
-              >
-                <RefreshCw className="h-5 w-5" aria-hidden="true" />
-                Retry Camera
-              </button>
-            )}
+        {cameraStatus !== 'READY' && (
+          <div className="pointer-events-none absolute inset-x-3 top-12 bottom-20 z-30 flex flex-col items-center justify-center text-center">
+            <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-2.5 rounded-2xl border-2 border-[#FFD60A]/80 bg-black/90 px-4 py-3 shadow-xl">
+              <Camera
+                className="h-7 w-7 text-[#FFD60A]"
+                aria-hidden="true"
+              />
+              <p className="text-sm font-bold text-white sm:text-base">
+                {cameraStatus === 'STARTING'
+                  ? t.camera.startingCamera
+                  : (cameraError ?? t.camera.unableToStart)}
+              </p>
+              {cameraStatus === 'ERROR' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void startCameraWithFallback({
+                      preferredFacing: facingRef.current,
+                      speakOnError: true,
+                    });
+                  }}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-xl border-2 border-[#FFD60A] bg-[#FFD60A] px-4 py-2 text-sm font-black text-black active:scale-95 sm:text-base"
+                >
+                  <RefreshCw className="h-5 w-5 shrink-0" aria-hidden="true" />
+                  <span>{t.camera.tapToRetry}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

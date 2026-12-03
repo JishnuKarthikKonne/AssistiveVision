@@ -1,4 +1,10 @@
-export type LanguageCode = 'en-US' | 'hi-IN' | 'ta-IN' | 'te-IN';
+export type LanguageCode =
+  | 'en-US'
+  | 'hi-IN'
+  | 'ta-IN'
+  | 'te-IN'
+  | 'kn-IN'
+  | 'ml-IN';
 
 export interface SupportedLanguage {
   code: LanguageCode;
@@ -34,11 +40,40 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     name: 'Telugu',
     nativeName: 'తెలుగు',
   },
+  {
+    code: 'kn-IN',
+    shortLabel: 'KN',
+    name: 'Kannada',
+    nativeName: 'ಕನ್ನಡ',
+  },
+  {
+    code: 'ml-IN',
+    shortLabel: 'ML',
+    name: 'Malayalam',
+    nativeName: 'മലയാളം',
+  },
 ] as const;
 
-export const GEMINI_MODEL = 'gemini-2.5-flash';
-export const GEMINI_FALLBACK_MODELS = ['gemini-2.5-flash-lite'] as const;
+export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+] as const;
+
+export const GEMINI_PRECISION_MODEL = 'gemini-4-hydrogen';
+export const GEMINI_PRECISION_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+] as const;
+
+export const GEMINI_FAST_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_FAST_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+] as const;
+
 export const VISION_TIMEOUT_MS = 12000;
+export const VISUAL_MEMORY_TTL_MS = 90000;
 
 export const RADAR_CONFIG = {
   wasmPath: '/wasm',
@@ -49,6 +84,15 @@ export const RADAR_CONFIG = {
   detectionIntervalMs: 110,
   captureMaxWidth: 1024,
   captureJpegQuality: 0.88,
+  approachWindowMs: 500,
+  approachMinExpansionRatio: 1.45,
+  approachMinArea: 0.05,
+} as const;
+
+export const TORCH_CONFIG = {
+  sampleIntervalMs: 1500,
+  darkLuminanceThreshold: 45,
+  brightLuminanceThreshold: 110,
 } as const;
 
 export const FACE_CONFIG = {
@@ -60,10 +104,12 @@ export const FACE_CONFIG = {
 
 export const STORAGE_KEYS = {
   language: 'av_language',
-  sonarEnabled: 'av_sonar_enabled',
+  sonarEnabled: 'av_sonar_opt_in',
   geminiApiKey: 'GEMINI_API_KEY',
   savedContacts: 'av_saved_contacts',
   wearableEnabled: 'av_wearable_enabled',
+  autoTorch: 'av_auto_torch',
+  emergencyPhone: 'av_emergency_phone',
 } as const;
 
 export function getLanguageMeta(code: LanguageCode): SupportedLanguage {

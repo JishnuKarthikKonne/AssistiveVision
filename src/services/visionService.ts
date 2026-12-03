@@ -1,17 +1,40 @@
-import { GoogleGenAI, type ContentListUnion } from '@google/genai';
 import {
-  GEMINI_FALLBACK_MODELS,
-  GEMINI_MODEL,
+  GoogleGenAI,
+  type ContentListUnion,
+  type GenerateContentConfig,
+  type Part,
+} from '@google/genai';
+import {
+  GEMINI_FAST_FALLBACK_MODELS,
+  GEMINI_FAST_MODEL,
+  GEMINI_PRECISION_FALLBACK_MODELS,
+  GEMINI_PRECISION_MODEL,
   getLanguageMeta,
   STORAGE_KEYS,
   VISION_TIMEOUT_MS,
   type LanguageCode,
 } from '../config/appConfig';
+import type { GpsCoordinates } from './emergencyService';
 
-const MODEL_CHAIN: readonly string[] = [
-  GEMINI_MODEL,
-  ...GEMINI_FALLBACK_MODELS,
+const PRECISION_CHAIN: readonly string[] = [
+  GEMINI_PRECISION_MODEL,
+  ...GEMINI_PRECISION_FALLBACK_MODELS,
 ];
+
+const FAST_CHAIN: readonly string[] = [
+  GEMINI_FAST_MODEL,
+  ...GEMINI_FAST_FALLBACK_MODELS,
+];
+
+export interface VisualConversationTurn {
+  role: 'user' | 'model';
+  text: string;
+}
+
+export interface VisualMemoryContext {
+  previousImage?: string;
+  history?: VisualConversationTurn[];
+}
 
 export interface ApiKeyTestResult {
   ok: boolean;
@@ -21,7 +44,10 @@ export interface ApiKeyTestResult {
 
 export function resolveApiKey(): string {
   try {
-    const stored = localStorage.getItem(STORAGE_KEYS.geminiApiKey)?.trim();
+    const stored = localStorage
+      .getItem(STORAGE_KEYS.geminiApiKey)
+      ?.replace(/[\r\n]+/g, '')
+      .trim();
     if (stored) {
       return stored;
     }
@@ -29,14 +55,14 @@ export function resolveApiKey(): string {
     // Ignore localStorage access errors.
   }
 
-  const envKey = (
-    import.meta.env.VITE_GEMINI_API_KEY as string | undefined
-  )?.trim();
+  const envKey = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)
+    ?.replace(/[\r\n]+/g, '')
+    .trim();
   return envKey || '';
 }
 
 export function saveApiKey(key: string): string {
-  const trimmed = key.trim();
+  const trimmed = key.replace(/[\r\n]+/g, '').trim();
   try {
     if (trimmed) {
       localStorage.setItem(STORAGE_KEYS.geminiApiKey, trimmed);
@@ -57,9 +83,36 @@ export function clearApiKey(): void {
   }
 }
 
-function extractBase64JpegData(base64Image: string): string {
-  const commaIdx = base64Image.indexOf(',');
-  return commaIdx >= 0 ? base64Image.slice(commaIdx + 1) : base64Image;
+function stripBase64DataPrefix(base64Image: string): string {
+  const cleanBase64 = base64Image
+    .replace(/^data:image\/\w+;base64,/, '')
+    .trim();
+  if (cleanBase64.length < 200) {
+    throw new Error('Camera frame not ready, please try again');
+  }
+  return cleanBase64;
+}
+
+function tryStripBase64(base64Image: string | null | undefined): string | null {
+  if (!base64Image) return null;
+  const clean = base64Image.replace(/^data:image\/\w+;base64,/, '').trim();
+  return clean.length >= 200 ? clean : null;
+}
+
+function logRawGenAiError(model: string, err: unknown): void {
+  const rawBody =
+    err instanceof Error
+      ? {
+          name: err.name,
+          message: err.message,
+          stack: err.stack,
+          cause: (err as Error & { cause?: unknown }).cause,
+        }
+      : err;
+  console.error(
+    `[visionService] Gemini request failed on model "${model}":`,
+    rawBody,
+  );
 }
 
 function formatErrorMessage(err: unknown): string {
@@ -91,9 +144,14 @@ function formatErrorMessage(err: unknown): string {
 
 function isFallbackEligibleError(err: unknown): boolean {
   const msg = formatErrorMessage(err).toLowerCase();
+  if (msg.includes('api key not valid') || msg.includes('api_key_invalid')) {
+    return false;
+  }
   return (
     msg.includes('404') ||
     msg.includes('not found') ||
+    msg.includes('400') ||
+    msg.includes('invalid argument') ||
     msg.includes('429') ||
     msg.includes('500') ||
     msg.includes('502') ||
@@ -110,34 +168,39 @@ function isFallbackEligibleError(err: unknown): boolean {
 
 async function generateWithFallback(
   apiKey: string,
+  modelChain: readonly string[],
   contents: ContentListUnion,
-  options: {
+  options?: {
     systemInstruction?: string;
-    maxOutputTokens?: number;
     temperature?: number;
   },
 ): Promise<{ text: string; model: string }> {
-  const ai = new GoogleGenAI({ apiKey });
+  const cleanKey = apiKey.replace(/[\r\n]+/g, '').trim();
+  const ai = new GoogleGenAI({ apiKey: cleanKey });
   let lastError: unknown = null;
 
-  for (let i = 0; i < MODEL_CHAIN.length; i += 1) {
-    const model = MODEL_CHAIN[i];
+  for (let i = 0; i < modelChain.length; i += 1) {
+    const model = modelChain[i];
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => {
       controller.abort();
     }, VISION_TIMEOUT_MS);
 
     try {
+      const config: GenerateContentConfig = {
+        abortSignal: controller.signal,
+      };
+      if (options?.systemInstruction) {
+        config.systemInstruction = options.systemInstruction;
+      }
+      if (typeof options?.temperature === 'number') {
+        config.temperature = options.temperature;
+      }
+
       const response = await ai.models.generateContent({
         model,
         contents,
-        config: {
-          abortSignal: controller.signal,
-          systemInstruction: options.systemInstruction,
-          maxOutputTokens: options.maxOutputTokens,
-          temperature: options.temperature ?? 0.2,
-          thinkingConfig: { thinkingBudget: 0 },
-        },
+        config,
       });
 
       const text = response.text?.trim() ?? '';
@@ -147,8 +210,9 @@ async function generateWithFallback(
 
       return { text, model };
     } catch (err) {
+      logRawGenAiError(model, err);
       lastError = err;
-      const hasNextModel = i < MODEL_CHAIN.length - 1;
+      const hasNextModel = i < modelChain.length - 1;
       if (!hasNextModel || !isFallbackEligibleError(err)) {
         throw new Error(formatErrorMessage(err));
       }
@@ -161,40 +225,75 @@ async function generateWithFallback(
 }
 
 export async function testApiKey(apiKey: string): Promise<ApiKeyTestResult> {
-  const trimmed = apiKey.trim();
+  const trimmed = apiKey.replace(/[\r\n]+/g, '').trim();
   if (!trimmed) {
     return { ok: false, error: 'Please enter a Google Gemini API key.' };
   }
 
-  try {
-    const result = await generateWithFallback(trimmed, 'Reply with OK', {
-      maxOutputTokens: 5,
-      temperature: 0,
-    });
-    return { ok: true, model: result.model };
-  } catch (err) {
-    return { ok: false, error: formatErrorMessage(err) };
+  const ai = new GoogleGenAI({ apiKey: trimmed });
+  let lastError: unknown = null;
+
+  for (let i = 0; i < FAST_CHAIN.length; i += 1) {
+    const model = FAST_CHAIN[i];
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, VISION_TIMEOUT_MS);
+
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: 'Reply with OK',
+        config: {
+          abortSignal: controller.signal,
+        },
+      });
+      const text = response.text?.trim() ?? '';
+      if (!text) {
+        throw new Error(`Model ${model} returned an empty response.`);
+      }
+      return { ok: true, model };
+    } catch (err) {
+      logRawGenAiError(model, err);
+      lastError = err;
+      const hasNextModel = i < FAST_CHAIN.length - 1;
+      if (!hasNextModel || !isFallbackEligibleError(err)) {
+        return { ok: false, error: formatErrorMessage(err) };
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
   }
+
+  return { ok: false, error: formatErrorMessage(lastError) };
 }
 
 function buildImageContents(
   base64Image: string,
-  prompt: string,
+  promptText: string,
 ): ContentListUnion {
-  const data = extractBase64JpegData(base64Image);
+  const cleanBase64 = stripBase64DataPrefix(base64Image);
   return [
-    {
-      inlineData: {
-        mimeType: 'image/jpeg',
-        data,
-      },
-    },
-    prompt,
+    { inlineData: { mimeType: 'image/jpeg', data: cleanBase64 } },
+    promptText,
   ];
 }
 
-function getTargetLanguageName(languageCode: string): string {
-  return getLanguageMeta(languageCode as LanguageCode).name;
+function getTargetLanguageInstruction(languageCode: string): {
+  targetLang: string;
+  scriptRule: string;
+} {
+  const meta = getLanguageMeta(languageCode as LanguageCode);
+  if (meta.code === 'en-US') {
+    return {
+      targetLang: 'English',
+      scriptRule: 'Respond strictly in clear, natural English.',
+    };
+  }
+  return {
+    targetLang: `${meta.name} (${meta.nativeName})`,
+    scriptRule: `Respond STRICTLY in pure ${meta.name} (${meta.nativeName}) native script. Do NOT include English filler words or Romanized transliteration.`,
+  };
 }
 
 export async function readTextAndCurrency(
@@ -206,27 +305,27 @@ export async function readTextAndCurrency(
     throw new Error('NO_API_KEY');
   }
 
-  const targetLang = getTargetLanguageName(languageCode);
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
 
-  const systemInstruction = [
+  const systemPrompt = [
     `You are an assistive vision reader for a blind or low-vision user.`,
-    `Respond STRICTLY in ${targetLang}.`,
+    scriptRule,
     `Do NOT use filler openings like "The image shows", "I see", "Here is", or "In this photo". Start directly with the answer.`,
-    `CURRENCY COUNTER PRIORITY: If one or more banknotes or coins are visible (especially Indian Rupee notes ₹10, ₹20, ₹50, ₹100, ₹200, ₹500, or foreign currency), state each visible denomination and the exact total value immediately (for example: "Five hundred rupee note" or "Total six hundred rupees: one five hundred and one hundred rupee note"). If any banknote is partially cut off or too blurry to verify its denomination safely, warn immediately: "Note partially out of frame, move camera slightly back" (translated naturally into ${targetLang}).`,
+    `SPEECH-FRIENDLY NUMBERS & CURRENCY: Write ALL numbers, prices, dosages, and currency amounts in natural spoken words in ${targetLang} native script (for example, write "Five hundred rupee note" or native script words instead of symbols like "₹500" or digits) so text-to-speech pronounces every amount clearly.`,
+    `CURRENCY COUNTER PRIORITY: If one or more banknotes or coins are visible (especially Indian Rupee notes ten, twenty, fifty, one hundred, two hundred, five hundred, or foreign currency), state each visible denomination and the exact total value immediately in words. If any banknote is partially cut off or too blurry to verify its denomination safely, warn immediately: "Note partially out of frame, move camera slightly back" (translated naturally into ${targetLang}).`,
     `MEDICINE, PRODUCT & DOCUMENT READER: If printed or handwritten text, medicine strips/boxes, expiry dates, prices, labels, or signage are visible, read the critical information clearly in natural reading order. Highlight medicine names, dosage, and expiry dates when present.`,
     `If no readable text or currency is visible, respond with the exact equivalent in ${targetLang} of: "No clear text or currency detected. Hold steady and try again."`,
   ].join('\n');
 
+  const promptText = `Read all visible currency denominations (with total) or critical text, medicine details, and expiry dates in ${targetLang}.`;
+
   const { text } = await generateWithFallback(
     apiKey,
-    buildImageContents(
-      base64Image,
-      `Read all visible currency denominations (with total) or critical text, medicine details, and expiry dates in ${targetLang}.`,
-    ),
+    PRECISION_CHAIN,
+    buildImageContents(base64Image, promptText),
     {
-      systemInstruction,
-      maxOutputTokens: 320,
-      temperature: 0.1,
+      systemInstruction: systemPrompt,
+      temperature: 0.2,
     },
   );
 
@@ -242,27 +341,169 @@ export async function describeScene(
     throw new Error('NO_API_KEY');
   }
 
-  const targetLang = getTargetLanguageName(languageCode);
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
 
-  const systemInstruction = [
+  const systemPrompt = [
     `You are a spatial orientation assistant for a blind user standing behind the camera.`,
-    `Respond STRICTLY in ${targetLang} in 2 to 3 crisp, natural spoken sentences.`,
+    scriptRule,
+    `Respond in 2 to 3 crisp, natural spoken sentences. Write numbers in spoken words.`,
     `Do NOT use filler openings like "The image shows" or "I see".`,
     `Start immediately with path clearance directly ahead, then describe key obstacles, doorways, stairs, curbs, people, and objects organized by left, center, and right.`,
   ].join('\n');
 
+  const promptText = `Describe the surroundings and path clearance from the user's point of view in ${targetLang}.`;
+
   const { text } = await generateWithFallback(
     apiKey,
-    buildImageContents(
-      base64Image,
-      `Describe the surroundings and path clearance from the user's point of view in ${targetLang}.`,
-    ),
+    FAST_CHAIN,
+    buildImageContents(base64Image, promptText),
     {
-      systemInstruction,
-      maxOutputTokens: 220,
+      systemInstruction: systemPrompt,
       temperature: 0.2,
     },
   );
+
+  return text;
+}
+
+export async function checkMedicineAndExpiry(
+  base64Image: string,
+  languageCode: string,
+  todayDate = '2026-12-03',
+): Promise<string> {
+  const apiKey = resolveApiKey();
+  if (!apiKey) {
+    throw new Error('NO_API_KEY');
+  }
+
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
+
+  const systemPrompt = [
+    `You are a medical packaging and expiry-date verification assistant for a blind user.`,
+    scriptRule,
+    `Today's date is ${todayDate}.`,
+    `Do NOT use filler openings. Write all numbers, dosages, and dates in natural spoken words in ${targetLang} native script so TTS reads them clearly.`,
+    `Extract the medicine name, strength/dosage, brief usage instructions if visible, and printed expiry (EXP) or manufacturing (MFG) date.`,
+    `Compare the expiry date against ${todayDate}: if expired, start IMMEDIATELY with an urgent warning. If the expiry date is blurry, cut off, or unreadable, warn clearly to rotate or move the medicine strip slightly back.`,
+  ].join('\n');
+
+  const promptText = `Check medicine name, dosage, usage, and verify whether this product is expired compared to ${todayDate} in ${targetLang}.`;
+
+  const { text } = await generateWithFallback(
+    apiKey,
+    PRECISION_CHAIN,
+    buildImageContents(base64Image, promptText),
+    {
+      systemInstruction: systemPrompt,
+      temperature: 0.2,
+    },
+  );
+
+  return text;
+}
+
+export async function identifyColorAndOutfit(
+  base64Image: string,
+  languageCode: string,
+): Promise<string> {
+  const apiKey = resolveApiKey();
+  if (!apiKey) {
+    throw new Error('NO_API_KEY');
+  }
+
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
+
+  const systemPrompt = [
+    `You are a color, fabric pattern, and outfit assistant for a blind or low-vision user.`,
+    scriptRule,
+    `Do NOT use filler openings. Respond in 2 crisp spoken sentences.`,
+    `Identify the exact primary and secondary colors, patterns (solid, striped, checked, floral, printed), garment type if visible, and mention any visible stains, wrinkles, or color mismatches.`,
+  ].join('\n');
+
+  const promptText = `Identify the primary and secondary colors, pattern, and visible stains or wrinkles in ${targetLang}.`;
+
+  const { text } = await generateWithFallback(
+    apiKey,
+    FAST_CHAIN,
+    buildImageContents(base64Image, promptText),
+    {
+      systemInstruction: systemPrompt,
+      temperature: 0.2,
+    },
+  );
+
+  return text;
+}
+
+export async function summarizeBillReceipt(
+  base64Image: string,
+  languageCode: string,
+): Promise<string> {
+  const apiKey = resolveApiKey();
+  if (!apiKey) {
+    throw new Error('NO_API_KEY');
+  }
+
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
+
+  const systemPrompt = [
+    `You are a bill and receipt reader for a blind or low-vision user.`,
+    scriptRule,
+    `Do NOT use filler openings. Write ALL prices, quantities, taxes, and final totals in spoken words in ${targetLang} native script instead of currency symbols or raw digits.`,
+    `State the store or merchant name, key purchased items with prices, tax/GST if shown, and the final payable total clearly.`,
+    `If the total or bill text is cut off or unreadable, warn clearly which part needs to be centered.`,
+  ].join('\n');
+
+  const promptText = `Summarize this bill or receipt (store name, key items, tax, and final payable total in spoken words) in ${targetLang}.`;
+
+  const { text } = await generateWithFallback(
+    apiKey,
+    PRECISION_CHAIN,
+    buildImageContents(base64Image, promptText),
+    {
+      systemInstruction: systemPrompt,
+      temperature: 0.2,
+    },
+  );
+
+  return text;
+}
+
+export async function describeLocationWithGps(
+  base64Image: string | null,
+  coords: GpsCoordinates,
+  languageCode: string,
+): Promise<string> {
+  const apiKey = resolveApiKey();
+  if (!apiKey) {
+    throw new Error('NO_API_KEY');
+  }
+
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
+  const lat = coords.latitude.toFixed(5);
+  const lng = coords.longitude.toFixed(5);
+
+  const systemPrompt = [
+    `You are a spatial location and orientation guide for a blind user.`,
+    scriptRule,
+    `Do NOT use filler openings. Respond in 2 to 3 crisp spoken sentences.`,
+    `Combine visual clues from the camera (street signs, shop boards, indoor/outdoor landmarks, doorways, crossings) with the user's live GPS coordinates (${lat}, ${lng}) to explain where they appear to be and what is immediately around them. Mention numbers in spoken words.`,
+  ].join('\n');
+
+  const promptText = `Describe my immediate surroundings and location context using GPS latitude ${lat}, longitude ${lng} in ${targetLang}.`;
+
+  const cleanFresh = tryStripBase64(base64Image);
+  const contents: ContentListUnion = cleanFresh
+    ? [
+        { inlineData: { mimeType: 'image/jpeg', data: cleanFresh } },
+        promptText,
+      ]
+    : promptText;
+
+  const { text } = await generateWithFallback(apiKey, FAST_CHAIN, contents, {
+    systemInstruction: systemPrompt,
+    temperature: 0.2,
+  });
 
   return text;
 }
@@ -271,33 +512,61 @@ export async function answerVisualQuestion(
   base64Image: string,
   question: string,
   languageCode: string,
+  memory?: VisualMemoryContext,
 ): Promise<string> {
   const apiKey = resolveApiKey();
   if (!apiKey) {
     throw new Error('NO_API_KEY');
   }
 
-  const targetLang = getTargetLanguageName(languageCode);
+  const { targetLang, scriptRule } = getTargetLanguageInstruction(languageCode);
 
-  const systemInstruction = [
+  const systemPrompt = [
     `You are an assistive vision Q&A companion for a blind or low-vision user.`,
-    `Respond STRICTLY in ${targetLang} in 1 to 2 direct, factual sentences.`,
+    scriptRule,
+    `Respond in 1 to 2 direct, factual sentences. Write numbers and currency amounts in spoken words in ${targetLang} native script instead of symbols like "₹500" for clear text-to-speech.`,
     `Do NOT use filler openings like "The image shows" or "Based on the photo".`,
+    `When a prior scanned image and recent Q&A history are provided, use them if the user lowered the item and is asking a follow-up question; otherwise prioritize the fresh live camera frame.`,
     `If the requested detail (like an expiry date, label, or denomination) is unreadable or out of frame, state that clearly and suggest how to adjust the camera.`,
   ].join('\n');
 
-  const { text } = await generateWithFallback(
-    apiKey,
-    buildImageContents(
-      base64Image,
-      `User question: "${question}". Answer directly in ${targetLang}.`,
-    ),
-    {
-      systemInstruction,
-      maxOutputTokens: 200,
-      temperature: 0.2,
-    },
-  );
+  const cleanFresh = stripBase64DataPrefix(base64Image);
+  const cleanPrevious = tryStripBase64(memory?.previousImage);
+  const recentHistory = (memory?.history ?? []).slice(-4);
+
+  const historyText =
+    recentHistory.length > 0
+      ? `Recent visual Q&A context:\n${recentHistory
+          .map(
+            (turn) =>
+              `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`,
+          )
+          .join('\n')}\n\n`
+      : '';
+
+  const parts: Part[] = [];
+  if (cleanPrevious) {
+    parts.push({
+      text: 'Earlier scanned reference image (within the last 90 seconds):',
+    });
+    parts.push({
+      inlineData: { mimeType: 'image/jpeg', data: cleanPrevious },
+    });
+    parts.push({
+      text: 'Fresh live camera frame:',
+    });
+  }
+  parts.push({
+    inlineData: { mimeType: 'image/jpeg', data: cleanFresh },
+  });
+  parts.push({
+    text: `${historyText}User question: "${question}". Answer directly in ${targetLang}.`,
+  });
+
+  const { text } = await generateWithFallback(apiKey, FAST_CHAIN, parts, {
+    systemInstruction: systemPrompt,
+    temperature: 0.2,
+  });
 
   return text;
 }

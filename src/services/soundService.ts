@@ -11,7 +11,7 @@ interface ToneStep {
 
 class SoundService {
   private audioCtx: AudioContext | null = null;
-  private sonarEnabled = true;
+  private sonarEnabled = false;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') {
@@ -237,42 +237,46 @@ class SoundService {
   }
 
   private playSteps(ctx: AudioContext, steps: ToneStep[], pan: number): void {
-    const baseTime = ctx.currentTime + 0.005;
+    try {
+      const baseTime = ctx.currentTime + 0.005;
 
-    for (const step of steps) {
-      const startTime = baseTime + step.delay;
-      const stopTime = startTime + step.duration;
+      for (const step of steps) {
+        const startTime = baseTime + step.delay;
+        const stopTime = startTime + step.duration;
 
-      const osc = ctx.createOscillator();
-      const gainNode = ctx.createGain();
+        const osc = ctx.createOscillator();
+        const gainNode = ctx.createGain();
 
-      osc.type = step.type;
-      osc.frequency.setValueAtTime(step.frequency, startTime);
-      if (step.endFrequency && step.endFrequency !== step.frequency) {
-        osc.frequency.exponentialRampToValueAtTime(
-          step.endFrequency,
-          stopTime,
-        );
+        osc.type = step.type;
+        osc.frequency.setValueAtTime(step.frequency, startTime);
+        if (step.endFrequency && step.endFrequency !== step.frequency) {
+          osc.frequency.exponentialRampToValueAtTime(
+            step.endFrequency,
+            stopTime,
+          );
+        }
+
+        // Smooth attack & exponential release prevents speaker clicks.
+        gainNode.gain.setValueAtTime(0.0001, startTime);
+        gainNode.gain.linearRampToValueAtTime(step.gain, startTime + 0.012);
+        gainNode.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+        if (typeof ctx.createStereoPanner === 'function') {
+          const panner = ctx.createStereoPanner();
+          panner.pan.setValueAtTime(pan, startTime);
+          osc.connect(gainNode);
+          gainNode.connect(panner);
+          panner.connect(ctx.destination);
+        } else {
+          osc.connect(gainNode);
+          gainNode.connect(ctx.destination);
+        }
+
+        osc.start(startTime);
+        osc.stop(stopTime + 0.015);
       }
-
-      // Smooth attack & exponential release prevents speaker clicks.
-      gainNode.gain.setValueAtTime(0.0001, startTime);
-      gainNode.gain.linearRampToValueAtTime(step.gain, startTime + 0.012);
-      gainNode.gain.exponentialRampToValueAtTime(0.0001, stopTime);
-
-      if (typeof ctx.createStereoPanner === 'function') {
-        const panner = ctx.createStereoPanner();
-        panner.pan.setValueAtTime(pan, startTime);
-        osc.connect(gainNode);
-        gainNode.connect(panner);
-        panner.connect(ctx.destination);
-      } else {
-        osc.connect(gainNode);
-        gainNode.connect(ctx.destination);
-      }
-
-      osc.start(startTime);
-      osc.stop(stopTime + 0.015);
+    } catch {
+      // Ignore Web Audio scheduling errors if audio device is unavailable.
     }
   }
 }

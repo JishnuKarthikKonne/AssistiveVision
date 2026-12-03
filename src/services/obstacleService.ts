@@ -3,7 +3,16 @@ import {
   ObjectDetector,
   type Detection,
 } from '@mediapipe/tasks-vision';
-import { RADAR_CONFIG } from '../config/appConfig';
+import {
+  DEFAULT_LANGUAGE,
+  RADAR_CONFIG,
+  type LanguageCode,
+} from '../config/appConfig';
+import {
+  formatTemplate,
+  getTranslations,
+  translateObjectLabel,
+} from '../i18n/translations';
 
 export type Lane = 'LEFT' | 'CENTER' | 'RIGHT';
 export type ProximityTier = 'FAR' | 'WARNING' | 'CRITICAL';
@@ -47,12 +56,19 @@ export interface RadarAnalysisResult {
   obstacles: DetectedObstacle[];
   lanes: Record<Lane, LaneSummary>;
   guidance: string;
+  isClear: boolean;
+  fastApproach: boolean;
   alert: RadarAlertEvent | null;
 }
 
 interface ZoneCooldownState {
   lastAlertTime: number;
   lastTier: 'NONE' | AlertUrgency;
+}
+
+interface AreaHistorySample {
+  timestamp: number;
+  areaRatio: number;
 }
 
 const IGNORED_SMALL_LABELS = new Set([
@@ -110,6 +126,8 @@ class ObstacleService {
     ALL_BLOCKED: { lastAlertTime: 0, lastTier: 'NONE' },
   };
   private lastVideoTimeMs = -1;
+  private areaHistory = new Map<string, AreaHistorySample[]>();
+  private lastFastApproachTimeMs = 0;
 
   public async initialize(): Promise<ObjectDetector> {
     if (this.detector) {
@@ -138,7 +156,6 @@ class ObstacleService {
         this.detector = gpuDetector;
         return gpuDetector;
       } catch {
-        // Fall back to CPU delegate when WebGL/GPU delegate is unavailable.
         const cpuDetector = await ObjectDetector.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath: RADAR_CONFIG.modelPath,
@@ -173,17 +190,22 @@ class ObstacleService {
       ALL_BLOCKED: { lastAlertTime: 0, lastTier: 'NONE' },
     };
     this.lastVideoTimeMs = -1;
+    this.areaHistory.clear();
+    this.lastFastApproachTimeMs = 0;
   }
 
   public detectFrame(
     video: HTMLVideoElement,
     nowMs: number = performance.now(),
+    language: LanguageCode = DEFAULT_LANGUAGE,
   ): RadarAnalysisResult {
     const emptyLanes: Record<Lane, LaneSummary> = {
       LEFT: { lane: 'LEFT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
       CENTER: { lane: 'CENTER', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
       RIGHT: { lane: 'RIGHT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
     };
+
+    const t = getTranslations(language).radar;
 
     if (
       !this.detector ||
@@ -194,12 +216,13 @@ class ObstacleService {
       return {
         obstacles: [],
         lanes: emptyLanes,
-        guidance: 'Path clear',
+        guidance: t.pathClear,
+        isClear: true,
+        fastApproach: false,
         alert: null,
       };
     }
 
-    // MediaPipe requires strictly increasing timestamps in VIDEO mode.
     const timestampMs =
       nowMs <= this.lastVideoTimeMs ? this.lastVideoTimeMs + 1 : nowMs;
     this.lastVideoTimeMs = timestampMs;
@@ -210,6 +233,7 @@ class ObstacleService {
       video.videoWidth,
       video.videoHeight,
       timestampMs,
+      language,
     );
   }
 
@@ -218,7 +242,9 @@ class ObstacleService {
     frameWidth: number,
     frameHeight: number,
     nowMs: number,
+    language: LanguageCode,
   ): RadarAnalysisResult {
+    const t = getTranslations(language).radar;
     const frameArea = frameWidth * frameHeight;
     const obstacles: DetectedObstacle[] = [];
 
@@ -283,6 +309,15 @@ class ObstacleService {
 
       obstacles.push(obstacle);
 
+      // Track 500ms sliding area history per ${category}_${lane} for fast-approach hazard detection.
+      const historyKey = `${rawLabel}_${lane}`;
+      const existingSamples = this.areaHistory.get(historyKey) ?? [];
+      const windowSamples = existingSamples.filter(
+        (s) => nowMs - s.timestamp <= RADAR_CONFIG.approachWindowMs,
+      );
+      windowSamples.push({ timestamp: nowMs, areaRatio });
+      this.areaHistory.set(historyKey, windowSamples);
+
       if (tier === 'WARNING' || tier === 'CRITICAL') {
         lanes[lane].obstacleCount += 1;
         if (tierRank(tier) > tierRank(lanes[lane].status)) {
@@ -302,7 +337,6 @@ class ObstacleService {
       }
     });
 
-    // Clear cooldown tier state for lanes that are now unobstructed.
     for (const lane of ['LEFT', 'CENTER', 'RIGHT'] as const) {
       if (lanes[lane].status === 'CLEAR') {
         this.zoneCooldowns[lane].lastTier = 'NONE';
@@ -318,56 +352,60 @@ class ObstacleService {
       this.zoneCooldowns.ALL_BLOCKED.lastTier = 'NONE';
     }
 
-    let guidance = 'Path clear';
+    let guidance = t.pathClear;
+    let isClear = true;
     let candidateAlert: RadarAlertEvent | null = null;
 
     if (allBlocked) {
+      isClear = false;
       const maxUrgency: AlertUrgency =
         lanes.CENTER.status === 'CRITICAL' ||
         lanes.LEFT.status === 'CRITICAL' ||
         lanes.RIGHT.status === 'CRITICAL'
           ? 'CRITICAL'
           : 'WARNING';
-      guidance = 'Path blocked ahead, stop';
+      guidance = t.stopBlocked;
       candidateAlert = {
         zoneKey: 'ALL_BLOCKED',
         urgency: maxUrgency,
         pan: 0,
-        message: 'Path blocked ahead, stop',
+        message: t.stopBlocked,
         label: lanes.CENTER.nearestLabel ?? 'obstacle',
       };
     } else if (centerBlocked) {
+      isClear = false;
       const centerObstacle = highestObstacleByLane.CENTER!;
       const centerUrgency: AlertUrgency =
         centerObstacle.tier === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
+      const localizedObj = translateObjectLabel(centerObstacle.label, language);
 
       if (!leftBlocked) {
-        guidance = 'Obstacle ahead, step left';
+        guidance = t.stepLeft;
         candidateAlert = {
           zoneKey: 'CENTER',
           urgency: centerUrgency,
           pan: 0,
           message:
             centerUrgency === 'CRITICAL'
-              ? `${centerObstacle.label} very close ahead, step left`
-              : 'Obstacle ahead, step left',
+              ? formatTemplate(t.veryCloseAheadLeft, { object: localizedObj })
+              : t.stepLeft,
           label: centerObstacle.label,
         };
       } else if (!rightBlocked) {
-        guidance = 'Obstacle ahead, step right';
+        guidance = t.stepRight;
         candidateAlert = {
           zoneKey: 'CENTER',
           urgency: centerUrgency,
           pan: 0,
           message:
             centerUrgency === 'CRITICAL'
-              ? `${centerObstacle.label} very close ahead, step right`
-              : 'Obstacle ahead, step right',
+              ? formatTemplate(t.veryCloseAheadRight, { object: localizedObj })
+              : t.stepRight,
           label: centerObstacle.label,
         };
       }
     } else if (leftBlocked || rightBlocked) {
-      // Pick the higher-severity side obstacle for spatial awareness.
+      isClear = false;
       const leftObs = highestObstacleByLane.LEFT;
       const rightObs = highestObstacleByLane.RIGHT;
       const primarySide =
@@ -379,13 +417,23 @@ class ObstacleService {
 
       const urgency: AlertUrgency =
         primarySide.tier === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
-      const sideWord = primarySide.lane === 'LEFT' ? 'left' : 'right';
-      guidance = `${primarySide.label} ${primarySide.distanceLabel} on ${sideWord}`;
+      const localizedObj = translateObjectLabel(primarySide.label, language);
+      const proximityText =
+        primarySide.tier === 'CRITICAL' ? t.veryClose : t.nearby;
+      const directionText =
+        primarySide.lane === 'LEFT' ? t.onYourLeft : t.onYourRight;
+      const localizedAlert = formatTemplate(t.sideAlertTemplate, {
+        object: localizedObj,
+        proximity: proximityText,
+        direction: directionText,
+      });
+
+      guidance = localizedAlert;
       candidateAlert = {
         zoneKey: primarySide.lane,
         urgency,
         pan: primarySide.pan,
-        message: `${primarySide.label} ${primarySide.distanceLabel} on your ${sideWord}`,
+        message: localizedAlert,
         label: primarySide.label,
       };
     }
@@ -395,10 +443,33 @@ class ObstacleService {
       emittedAlert = candidateAlert;
     }
 
+    let fastApproach = false;
+    for (const obs of obstacles) {
+      if (obs.areaRatio < RADAR_CONFIG.approachMinArea) continue;
+      const historyKey = `${obs.label}_${obs.lane}`;
+      const samples = this.areaHistory.get(historyKey) ?? [];
+      for (const sample of samples) {
+        if (
+          nowMs - sample.timestamp <= RADAR_CONFIG.approachWindowMs &&
+          sample.areaRatio > 0 &&
+          obs.areaRatio >= sample.areaRatio * RADAR_CONFIG.approachMinExpansionRatio
+        ) {
+          if (nowMs - this.lastFastApproachTimeMs >= 900) {
+            this.lastFastApproachTimeMs = nowMs;
+            fastApproach = true;
+          }
+          break;
+        }
+      }
+      if (fastApproach) break;
+    }
+
     return {
       obstacles,
       lanes,
       guidance,
+      isClear,
+      fastApproach,
       alert: emittedAlert,
     };
   }
