@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --av-bg: #000000;
+    --av-yellow: #ffd60a;
+    --av-white: #ffffff;
+    --av-red: #ff3b30;
+    --av-green: #30d158;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #000000;
+    color: #ffffff;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    touch-action: manipulation;
+  }
+
+  *:focus-visible {
+    outline: 4px solid #ffd60a;
+    outline-offset: 2px;
+  }
+}
