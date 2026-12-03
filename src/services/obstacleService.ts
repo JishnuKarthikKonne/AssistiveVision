@@ -17,6 +17,18 @@ import {
 export type Lane = 'LEFT' | 'CENTER' | 'RIGHT';
 export type ProximityTier = 'FAR' | 'WARNING' | 'CRITICAL';
 export type AlertUrgency = 'WARNING' | 'CRITICAL';
+export type ClockDirectionKey = 'ten' | 'eleven' | 'twelve' | 'one' | 'two';
+export type TargetDistanceKey = 'armsReach' | 'fewSteps' | 'acrossRoom';
+
+export interface DetectedTargetMatch {
+  obstacleId: string;
+  label: string;
+  centerX: number;
+  clockKey: ClockDirectionKey;
+  distanceKey: TargetDistanceKey;
+  isCentered: boolean;
+  areaRatio: number;
+}
 
 export interface DetectedObstacle {
   id: string;
@@ -59,6 +71,7 @@ export interface RadarAnalysisResult {
   isClear: boolean;
   fastApproach: boolean;
   alert: RadarAlertEvent | null;
+  targetMatch: DetectedTargetMatch | null;
 }
 
 interface ZoneCooldownState {
@@ -80,6 +93,81 @@ const IGNORED_SMALL_LABELS = new Set([
   'knife',
   'spoon',
 ]);
+
+const TARGET_SYNONYM_GROUPS: Record<string, readonly string[]> = {
+  phone: ['cell phone', 'phone'],
+  'cell phone': ['cell phone', 'phone'],
+  mobile: ['cell phone', 'phone'],
+  smartphone: ['cell phone', 'phone'],
+  bag: ['backpack', 'handbag', 'suitcase', 'bag'],
+  backpack: ['backpack', 'handbag', 'suitcase', 'bag'],
+  handbag: ['handbag', 'backpack', 'suitcase', 'bag'],
+  purse: ['handbag', 'backpack', 'bag'],
+  suitcase: ['suitcase', 'backpack', 'handbag', 'bag'],
+  luggage: ['suitcase', 'backpack', 'bag'],
+  table: ['dining table', 'table'],
+  desk: ['dining table', 'table'],
+  'dining table': ['dining table', 'table'],
+  seat: ['chair', 'couch', 'bench'],
+  chair: ['chair'],
+  sofa: ['couch'],
+  couch: ['couch'],
+  water: ['bottle'],
+  bottle: ['bottle'],
+  'water bottle': ['bottle'],
+  door: ['door'],
+  person: ['person'],
+  someone: ['person'],
+  laptop: ['laptop'],
+  computer: ['laptop', 'tv'],
+  mug: ['cup'],
+  glass: ['cup'],
+  cup: ['cup'],
+  glasses: ['glasses'],
+  keys: ['remote', 'cell phone'],
+};
+
+export function normalizeFindTarget(query: string): string {
+  return query
+    .toLowerCase()
+    .replace(/^(my|the|a|an)\s+/i, '')
+    .replace(/[?.!,]+$/g, '')
+    .trim();
+}
+
+export function matchesTargetQuery(
+  rawLabel: string,
+  findTarget: string | null | undefined,
+): boolean {
+  if (!findTarget) return false;
+  const cleanTarget = normalizeFindTarget(findTarget);
+  if (!cleanTarget) return false;
+  const normalizedLabel = rawLabel.trim().toLowerCase();
+  const candidates = TARGET_SYNONYM_GROUPS[cleanTarget] ?? [cleanTarget];
+  return candidates.some(
+    (candidate) =>
+      normalizedLabel === candidate ||
+      normalizedLabel.includes(candidate) ||
+      candidate.includes(normalizedLabel),
+  );
+}
+
+function classifyClockDirection(centerX: number): ClockDirectionKey {
+  if (centerX < 0.2) return 'ten';
+  if (centerX < 0.4) return 'eleven';
+  if (centerX <= 0.6) return 'twelve';
+  if (centerX <= 0.8) return 'one';
+  return 'two';
+}
+
+function classifyTargetDistance(
+  areaRatio: number,
+  heightRatio: number,
+): TargetDistanceKey {
+  if (areaRatio >= 0.16 || heightRatio >= 0.5) return 'armsReach';
+  if (areaRatio >= 0.04 || heightRatio >= 0.24) return 'fewSteps';
+  return 'acrossRoom';
+}
 
 const LANE_PAN: Record<Lane, number> = {
   LEFT: -0.8,
@@ -198,6 +286,7 @@ class ObstacleService {
     video: HTMLVideoElement,
     nowMs: number = performance.now(),
     language: LanguageCode = DEFAULT_LANGUAGE,
+    findTarget: string | null = null,
   ): RadarAnalysisResult {
     const emptyLanes: Record<Lane, LaneSummary> = {
       LEFT: { lane: 'LEFT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
@@ -220,6 +309,7 @@ class ObstacleService {
         isClear: true,
         fastApproach: false,
         alert: null,
+        targetMatch: null,
       };
     }
 
@@ -234,6 +324,7 @@ class ObstacleService {
       video.videoHeight,
       timestampMs,
       language,
+      findTarget,
     );
   }
 
@@ -243,6 +334,7 @@ class ObstacleService {
     frameHeight: number,
     nowMs: number,
     language: LanguageCode,
+    findTarget: string | null = null,
   ): RadarAnalysisResult {
     const t = getTranslations(language).radar;
     const frameArea = frameWidth * frameHeight;
@@ -274,7 +366,8 @@ class ObstacleService {
         .trim()
         .toLowerCase();
 
-      if (IGNORED_SMALL_LABELS.has(rawLabel)) {
+      const isTargetMatch = matchesTargetQuery(rawLabel, findTarget);
+      if (IGNORED_SMALL_LABELS.has(rawLabel) && !isTargetMatch) {
         return;
       }
 
@@ -464,6 +557,25 @@ class ObstacleService {
       if (fastApproach) break;
     }
 
+    let targetMatch: DetectedTargetMatch | null = null;
+    if (findTarget) {
+      const candidates = obstacles
+        .filter((obs) => matchesTargetQuery(obs.label, findTarget))
+        .sort((a, b) => b.areaRatio - a.areaRatio || b.score - a.score);
+      const best = candidates[0];
+      if (best) {
+        targetMatch = {
+          obstacleId: best.id,
+          label: best.label,
+          centerX: best.centerX,
+          clockKey: classifyClockDirection(best.centerX),
+          distanceKey: classifyTargetDistance(best.areaRatio, best.heightRatio),
+          isCentered: best.centerX >= 0.38 && best.centerX <= 0.62,
+          areaRatio: best.areaRatio,
+        };
+      }
+    }
+
     return {
       obstacles,
       lanes,
@@ -471,6 +583,7 @@ class ObstacleService {
       isClear,
       fastApproach,
       alert: emittedAlert,
+      targetMatch,
     };
   }
 

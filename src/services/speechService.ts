@@ -4,9 +4,11 @@ import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import {
   DEFAULT_LANGUAGE,
   getLanguageMeta,
+  STORAGE_KEYS,
   type LanguageCode,
 } from '../config/appConfig';
 import { getTranslations } from '../i18n/translations';
+import { normalizeFindTarget } from './obstacleService';
 import { soundService } from './soundService';
 
 export const PRIORITY = {
@@ -23,6 +25,7 @@ export type HapticPattern =
   | 'warning'
   | 'critical'
   | 'fast_approach'
+  | 'geiger_lock'
   | 'success'
   | 'listening';
 
@@ -34,11 +37,13 @@ export const HAPTIC_PATTERNS = {
   OBSTACLE_WARNING: 'warning',
   OBSTACLE_CRITICAL: 'critical',
   FAST_APPROACH: 'fast_approach',
+  GEIGER_LOCK: 'geiger_lock',
 } as const satisfies Record<string, HapticPattern>;
 
 export type VoiceIntent =
   | { type: 'READ_TEXT' }
   | { type: 'DESCRIBE_SCENE' }
+  | { type: 'DESCRIBE_PHOTO' }
   | { type: 'RECOGNIZE_FACES' }
   | { type: 'RADAR'; enabled: boolean }
   | { type: 'SONAR'; enabled: boolean }
@@ -48,6 +53,10 @@ export type VoiceIntent =
   | { type: 'MEDICINE_EXPIRY' }
   | { type: 'COLOR_OUTFIT' }
   | { type: 'BILL_RECEIPT' }
+  | { type: 'FIND_OBJECT'; target: string }
+  | { type: 'FIND_STOP' }
+  | { type: 'FIND_WHERE_IS_IT' }
+  | { type: 'SET_SPEECH_RATE'; action: 'faster' | 'slower' | 'normal' }
   | { type: 'SWITCH_CAMERA' }
   | { type: 'SET_LANGUAGE'; language: LanguageCode }
   | { type: 'REPEAT_LAST' }
@@ -312,6 +321,63 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   }
 
   if (
+    normalized.includes('stop finding') ||
+    normalized.includes('cancel find') ||
+    normalized.includes('stop search') ||
+    normalized.includes('cancel search')
+  ) {
+    return { type: 'FIND_STOP' };
+  }
+
+  if (
+    normalized === 'where is it' ||
+    normalized === 'where is that' ||
+    normalized === 'locate again'
+  ) {
+    return { type: 'FIND_WHERE_IS_IT' };
+  }
+
+  const findMatch =
+    normalized.match(/^(?:please\s+)?(?:find|locate)\s+(.+)$/i) ??
+    normalized.match(/^(?:where is|where's|wheres)\s+(?:my\s+|the\s+|a\s+)?(.+)$/i);
+  if (findMatch?.[1]) {
+    const target = normalizeFindTarget(findMatch[1]);
+    if (target && target !== 'it' && target !== 'that' && target !== 'me' && target !== 'i') {
+      return { type: 'FIND_OBJECT', target };
+    }
+  }
+
+  if (
+    normalized.includes('speak faster') ||
+    normalized.includes('talk faster') ||
+    normalized.includes('faster speed') ||
+    normalized.includes('increase speed')
+  ) {
+    return { type: 'SET_SPEECH_RATE', action: 'faster' };
+  }
+
+  if (
+    normalized.includes('speak slower') ||
+    normalized.includes('talk slower') ||
+    normalized.includes('slower speed') ||
+    normalized.includes('decrease speed')
+  ) {
+    return { type: 'SET_SPEECH_RATE', action: 'slower' };
+  }
+
+  if (
+    normalized === 'normal speed' ||
+    normalized === 'default speed' ||
+    normalized === 'reset speed'
+  ) {
+    return { type: 'SET_SPEECH_RATE', action: 'normal' };
+  }
+
+  if (normalized === 'describe photo' || normalized === 'describe image') {
+    return { type: 'DESCRIBE_PHOTO' };
+  }
+
+  if (
     normalized.includes('switch camera') ||
     normalized.includes('change camera') ||
     normalized.includes('flip camera')
@@ -436,10 +502,25 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   return { type: 'VISUAL_QUESTION', question: cleaned };
 }
 
+function readStoredSpeechRate(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.speechRate);
+    if (!raw) return 1.0;
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed >= 0.7 && parsed <= 2.0) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return 1.0;
+}
+
 class SpeechService {
   private unlocked = false;
   private initBound = false;
   private currentLang: LanguageCode = DEFAULT_LANGUAGE;
+  private currentRate: number = readStoredSpeechRate();
   private queue: SpeechQueueItem[] = [];
   private isSpeaking = false;
   private activePriority: SpeechPriority | null = null;
@@ -556,6 +637,21 @@ class SpeechService {
     return this.currentLang;
   }
 
+  public setSpeechRate(rate: number): number {
+    const clamped = Math.max(0.75, Math.min(2.0, Number(rate.toFixed(2))));
+    this.currentRate = clamped;
+    try {
+      localStorage.setItem(STORAGE_KEYS.speechRate, String(clamped));
+    } catch {
+      // Ignore storage access errors.
+    }
+    return clamped;
+  }
+
+  public getSpeechRate(): number {
+    return this.currentRate;
+  }
+
   public isUnlocked(): boolean {
     return this.unlocked;
   }
@@ -630,7 +726,7 @@ class SpeechService {
       text: trimmed,
       priority,
       lang: options.lang ?? this.currentLang,
-      rate: options.rate ?? 1.0,
+      rate: options.rate ?? this.currentRate,
       onEnd: options.onEnd,
     };
 
@@ -776,7 +872,7 @@ class SpeechService {
       await TextToSpeech.speak({
         text: item.text,
         lang: item.lang,
-        rate: 1.0,
+        rate: item.rate,
         pitch: 1.0,
         volume: 1.0,
         queueStrategy: 1,
@@ -820,7 +916,12 @@ class SpeechService {
       return;
     }
 
-    await this.speakViaGoogleTtsAudio(item.text, baseLang, generation);
+    await this.speakViaGoogleTtsAudio(
+      item.text,
+      baseLang,
+      item.rate,
+      generation,
+    );
   }
 
   private speakViaWebSynthesis(
@@ -855,9 +956,10 @@ class SpeechService {
       utterance.onend = finish;
       utterance.onerror = finish;
 
+      const rateScale = 1 / Math.max(0.5, item.rate);
       const estimatedMs = Math.max(
         2500,
-        Math.min(35000, item.text.length * 100),
+        Math.min(35000, Math.round(item.text.length * 100 * rateScale)),
       );
       this.activeUtteranceTimeout = window.setTimeout(finish, estimatedMs);
 
@@ -879,6 +981,7 @@ class SpeechService {
   private async speakViaGoogleTtsAudio(
     text: string,
     twoLetterLang: string,
+    rate: number,
     generation: number,
   ): Promise<void> {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') {
@@ -898,6 +1001,7 @@ class SpeechService {
 
         const audio = new Audio();
         audio.setAttribute('referrerpolicy', 'no-referrer');
+        audio.playbackRate = rate;
         audio.src = url;
         this.activeWebAudio = audio;
         let settled = false;
@@ -1118,6 +1222,10 @@ class SpeechService {
           vibrateFallback([200, 60, 200, 60, 250]);
           await Haptics.vibrate({ duration: 250 });
           break;
+        case 'geiger_lock':
+          vibrateFallback([60, 40, 60]);
+          await Haptics.impact({ style: ImpactStyle.Heavy });
+          break;
       }
     } catch {
       switch (pattern) {
@@ -1141,6 +1249,9 @@ class SpeechService {
           break;
         case 'fast_approach':
           vibrateFallback([200, 60, 200, 60, 250]);
+          break;
+        case 'geiger_lock':
+          vibrateFallback([60, 40, 60]);
           break;
       }
     }

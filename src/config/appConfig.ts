@@ -75,6 +75,14 @@ export const GEMINI_FAST_FALLBACK_MODELS = [
 export const VISION_TIMEOUT_MS = 12000;
 export const VISUAL_MEMORY_TTL_MS = 90000;
 
+export const SPEECH_RATE_OPTIONS = [0.85, 1.0, 1.3, 1.6] as const;
+export type SpeechRateOption = (typeof SPEECH_RATE_OPTIONS)[number];
+
+export const FRAME_QUALITY_CONFIG = {
+  minSharpnessScore: 18,
+  minDarkLuminance: 15,
+} as const;
+
 export const RADAR_CONFIG = {
   wasmPath: '/wasm',
   modelPath: '/models/efficientdet_lite0.tflite',
@@ -110,6 +118,8 @@ export const STORAGE_KEYS = {
   wearableEnabled: 'av_wearable_enabled',
   autoTorch: 'av_auto_torch',
   emergencyPhone: 'av_emergency_phone',
+  speechRate: 'av_speech_rate',
+  scanHistory: 'av_scan_history',
 } as const;
 
 export function getLanguageMeta(code: LanguageCode): SupportedLanguage {

@@ -27,6 +27,7 @@ import {
   DEFAULT_LANGUAGE,
   FACE_CONFIG,
   RADAR_CONFIG,
+  SPEECH_RATE_OPTIONS,
   STORAGE_KEYS,
   SUPPORTED_LANGUAGES,
   VISUAL_MEMORY_TTL_MS,
@@ -37,6 +38,7 @@ import {
   formatTemplate,
   getTranslations,
   translateFaceDirection,
+  translateObjectLabel,
 } from './i18n/translations';
 import {
   getCurrentLocation,
@@ -51,9 +53,16 @@ import {
 import {
   obstacleService,
   type DetectedObstacle,
+  type DetectedTargetMatch,
   type Lane,
   type LaneSummary,
 } from './services/obstacleService';
+import {
+  addScanHistoryEntry,
+  clearScanHistory,
+  getScanHistory,
+  type ScanHistoryEntry,
+} from './services/scanHistoryService';
 import { soundService } from './services/soundService';
 import {
   HAPTIC_PATTERNS,
@@ -137,6 +146,10 @@ export function App() {
     timestamp: number;
   } | null>(null);
   const qaHistoryRef = useRef<VisualConversationTurn[]>([]);
+  const findTargetRef = useRef<string | null>(null);
+  const latestTargetMatchRef = useRef<DetectedTargetMatch | null>(null);
+  const targetSpottedAnnouncedRef = useRef<boolean>(false);
+  const lastGeigerPulseTsRef = useRef<number>(0);
 
   const [language, setLanguage] = useState<LanguageCode>(readStoredLanguage);
   const languageRef = useRef<LanguageCode>(language);
@@ -145,6 +158,8 @@ export function App() {
   const [radarLoading, setRadarLoading] = useState(false);
   const [radarError, setRadarError] = useState<string | null>(null);
   const [fastApproachActive, setFastApproachActive] = useState(false);
+  const [findTarget, setFindTarget] = useState<string | null>(null);
+  const [matchedTargetId, setMatchedTargetId] = useState<string | null>(null);
   const [obstacles, setObstacles] = useState<DetectedObstacle[]>([]);
   const [lanes, setLanes] = useState<Record<Lane, LaneSummary>>(INITIAL_LANES);
   const [guidance, setGuidance] = useState<string | null>(null);
@@ -162,6 +177,12 @@ export function App() {
   );
   const [emergencyPhone, setEmergencyPhone] = useState<string>(() =>
     getEmergencyPhone(),
+  );
+  const [speechRate, setSpeechRate] = useState<number>(() =>
+    speechService.getSpeechRate(),
+  );
+  const [scanHistory, setScanHistory] = useState<ScanHistoryEntry[]>(() =>
+    getScanHistory(),
   );
   const [apiKey, setApiKey] = useState<string>(() => resolveApiKey());
   const [apiModalOpen, setApiModalOpen] = useState(false);
@@ -285,17 +306,22 @@ export function App() {
 
             if (videoEl && videoEl.readyState >= 2) {
               const currentLang = languageRef.current;
+              const ftNow = getFeatureTranslations(currentLang);
+              const activeTarget = findTargetRef.current;
               const analysis = obstacleService.detectFrame(
                 videoEl,
                 timestamp,
                 currentLang,
+                activeTarget,
               );
               setObstacles(analysis.obstacles);
               setLanes(analysis.lanes);
+              latestTargetMatchRef.current = analysis.targetMatch;
+              setMatchedTargetId(analysis.targetMatch?.obstacleId ?? null);
 
               if (analysis.fastApproach) {
                 setFastApproachActive(true);
-                setGuidance(getFeatureTranslations(currentLang).fastApproach);
+                setGuidance(ftNow.fastApproach);
                 speechService.vibrate(HAPTIC_PATTERNS.FAST_APPROACH);
                 if (approachTimeoutId !== null) {
                   window.clearTimeout(approachTimeoutId);
@@ -303,6 +329,54 @@ export function App() {
                 approachTimeoutId = window.setTimeout(() => {
                   if (!cancelled) setFastApproachActive(false);
                 }, 1400);
+              } else if (activeTarget) {
+                const localizedTarget = translateObjectLabel(
+                  activeTarget,
+                  currentLang,
+                );
+                if (analysis.targetMatch) {
+                  const clockLabel =
+                    ftNow.findObject.clock[analysis.targetMatch.clockKey];
+                  const distLabel =
+                    ftNow.findObject.distance[analysis.targetMatch.distanceKey];
+                  setGuidance(
+                    formatTemplate(ftNow.findObject.spottedHud, {
+                      target: localizedTarget,
+                      clock: clockLabel,
+                    }),
+                  );
+
+                  if (!targetSpottedAnnouncedRef.current) {
+                    targetSpottedAnnouncedRef.current = true;
+                    const announcement = formatTemplate(
+                      ftNow.findObject.spottedSpeech,
+                      {
+                        target: localizedTarget,
+                        clock: clockLabel,
+                        distance: distLabel,
+                      },
+                    );
+                    speechService.speak(announcement, PRIORITY.NORMAL, currentLang, {
+                      source: 'AI_ASSISTANT',
+                      replaceNormal: true,
+                    });
+                  }
+
+                  // Haptic Geiger counter: double-tap every 700ms when centered.
+                  if (
+                    analysis.targetMatch.isCentered &&
+                    timestamp - lastGeigerPulseTsRef.current >= 700
+                  ) {
+                    lastGeigerPulseTsRef.current = timestamp;
+                    speechService.vibrate(HAPTIC_PATTERNS.GEIGER_LOCK);
+                  }
+                } else {
+                  setGuidance(
+                    formatTemplate(ftNow.findObject.searchingStatus, {
+                      target: localizedTarget,
+                    }),
+                  );
+                }
               } else {
                 setGuidance(analysis.isClear ? null : analysis.guidance);
               }
@@ -407,12 +481,91 @@ export function App() {
     if (!next) {
       setRadarLoading(false);
       setFastApproachActive(false);
+      findTargetRef.current = null;
+      latestTargetMatchRef.current = null;
+      targetSpottedAnnouncedRef.current = false;
+      setFindTarget(null);
+      setMatchedTargetId(null);
       setObstacles([]);
       setLanes(INITIAL_LANES);
       setGuidance(null);
     } else {
       setRadarError(null);
     }
+  }, []);
+
+  const handleStartFindObject = useCallback(
+    (target: string) => {
+      const cleaned = target.trim();
+      if (!cleaned) return;
+      void speechService.unlockAll();
+      speechService.vibrate(HAPTIC_PATTERNS.SCAN);
+      findTargetRef.current = cleaned;
+      latestTargetMatchRef.current = null;
+      targetSpottedAnnouncedRef.current = false;
+      lastGeigerPulseTsRef.current = 0;
+      setFindTarget(cleaned);
+      setMatchedTargetId(null);
+      const activeLang = languageRef.current;
+      const ftNow = getFeatureTranslations(activeLang);
+      setGuidance(
+        formatTemplate(ftNow.findObject.searchingStatus, {
+          target: translateObjectLabel(cleaned, activeLang),
+        }),
+      );
+      if (!radarActive) {
+        setRadarState(true);
+      }
+    },
+    [radarActive, setRadarState],
+  );
+
+  const handleStopFindObject = useCallback(() => {
+    const activeTarget = findTargetRef.current;
+    const activeLang = languageRef.current;
+    const ftNow = getFeatureTranslations(activeLang);
+    findTargetRef.current = null;
+    latestTargetMatchRef.current = null;
+    targetSpottedAnnouncedRef.current = false;
+    setFindTarget(null);
+    setMatchedTargetId(null);
+    setGuidance(null);
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    if (activeTarget) {
+      const stoppedMsg = formatTemplate(ftNow.findObject.stoppedSpeech, {
+        target: translateObjectLabel(activeTarget, activeLang),
+      });
+      speechService.speak(stoppedMsg, PRIORITY.NORMAL, activeLang, {
+        source: 'AI_ASSISTANT',
+        replaceNormal: true,
+      });
+    }
+  }, []);
+
+  const handleWhereIsTarget = useCallback(() => {
+    const activeTarget = findTargetRef.current;
+    const activeLang = languageRef.current;
+    const ftNow = getFeatureTranslations(activeLang);
+    if (!activeTarget) {
+      return;
+    }
+
+    const localizedTarget = translateObjectLabel(activeTarget, activeLang);
+    const match = latestTargetMatchRef.current;
+    const msg = match
+      ? formatTemplate(ftNow.findObject.spottedSpeech, {
+          target: localizedTarget,
+          clock: ftNow.findObject.clock[match.clockKey],
+          distance: ftNow.findObject.distance[match.distanceKey],
+        })
+      : formatTemplate(ftNow.findObject.notVisibleYet, {
+          target: localizedTarget,
+        });
+
+    speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+      source: 'AI_ASSISTANT',
+      replaceNormal: true,
+    });
   }, []);
 
   const toggleRadar = useCallback(() => {
@@ -467,6 +620,44 @@ export function App() {
     setEmergencyPhone(saved);
   }, []);
 
+  const handleSpeechRateChange = useCallback((rate: number, speakFeedback = false) => {
+    void speechService.unlockAll();
+    const saved = speechService.setSpeechRate(rate);
+    setSpeechRate(saved);
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    if (speakFeedback) {
+      const activeLang = languageRef.current;
+      const ftNow = getFeatureTranslations(activeLang);
+      const msg = formatTemplate(ftNow.announcements.speechRateUpdated, {
+        rate: saved,
+      });
+      speechService.speak(msg, PRIORITY.NORMAL, activeLang, {
+        source: 'AI_ASSISTANT',
+        rate: saved,
+        replaceNormal: true,
+      });
+    }
+  }, []);
+
+  const handleSpeechRateCommand = useCallback(
+    (action: 'faster' | 'slower' | 'normal') => {
+      if (action === 'normal') {
+        handleSpeechRateChange(1.0, true);
+        return;
+      }
+      const currentIdx = SPEECH_RATE_OPTIONS.findIndex(
+        (r) => Math.abs(r - speechService.getSpeechRate()) < 0.05,
+      );
+      const idx = currentIdx >= 0 ? currentIdx : 1;
+      const nextIdx =
+        action === 'faster'
+          ? Math.min(SPEECH_RATE_OPTIONS.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
+      handleSpeechRateChange(SPEECH_RATE_OPTIONS[nextIdx], true);
+    },
+    [handleSpeechRateChange],
+  );
+
   const handleRadarZoneTap = useCallback(() => {
     const now = performance.now();
     if (now - lastTopTapRef.current < 340) {
@@ -485,12 +676,15 @@ export function App() {
       options?: {
         resetMemory?: boolean;
         allowMemoryFallbackFrame?: boolean;
+        requireSharpFrame?: boolean;
+        overrideFrame?: string;
         onSuccess?: (frame: string, output: string) => void;
       },
     ) => {
       void speechService.unlockAll();
       const activeLang = languageRef.current;
       const tr = getTranslations(activeLang);
+      const ftNow = getFeatureTranslations(activeLang);
 
       if (isAnalyzingRef.current) {
         speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
@@ -510,7 +704,7 @@ export function App() {
         return;
       }
 
-      const freshFrame = cameraRef.current?.captureFrame();
+      const freshFrame = options?.overrideFrame ?? cameraRef.current?.captureFrame();
       const validMemoryFrame =
         options?.allowMemoryFallbackFrame &&
         lastCapturedImageRef.current &&
@@ -529,6 +723,25 @@ export function App() {
           kind: 'error',
         });
         return;
+      }
+
+      if (options?.requireSharpFrame && !options?.overrideFrame) {
+        const quality = cameraRef.current?.analyzeFrameQuality();
+        if (quality?.ready && quality.blurryOrDark) {
+          soundService.playAlert();
+          speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+          const warnMsg = ftNow.announcements.blurryOrDarkFrame;
+          setCaption({
+            title: tr.captions.cameraNotReadyTitle,
+            text: warnMsg,
+            kind: 'error',
+          });
+          speechService.speak(warnMsg, PRIORITY.NORMAL, activeLang, {
+            source: 'AI_ASSISTANT',
+            replaceNormal: true,
+          });
+          return;
+        }
       }
 
       if (options?.resetMemory) {
@@ -553,6 +766,13 @@ export function App() {
         const output = await executor(frameToUse, activeLang);
         lastResultRef.current = output;
         options?.onSuccess?.(frameToUse, output);
+        setScanHistory(
+          addScanHistoryEntry({
+            mode: title,
+            text: output,
+            language: activeLang,
+          }),
+        );
         setCaption({
           title,
           text: output,
@@ -600,6 +820,7 @@ export function App() {
       readTextAndCurrency,
       {
         resetMemory: true,
+        requireSharpFrame: true,
         onSuccess: (_frame, output) => {
           qaHistoryRef.current = [
             { role: 'user', text: tr.actions.readThis },
@@ -628,6 +849,65 @@ export function App() {
     );
   }, [runVisionTask]);
 
+  const handleDescribePhoto = useCallback(() => {
+    const tr = getTranslations(languageRef.current);
+    const ftNow = getFeatureTranslations(languageRef.current);
+    const memoryFrame =
+      lastCapturedImageRef.current &&
+      Date.now() - lastCapturedImageRef.current.timestamp <= VISUAL_MEMORY_TTL_MS
+        ? lastCapturedImageRef.current.image
+        : undefined;
+
+    void runVisionTask(
+      ftNow.modes.galleryDescribeTitle,
+      tr.captions.sceneLoading,
+      describeScene,
+      {
+        overrideFrame: memoryFrame,
+        resetMemory: !memoryFrame,
+        onSuccess: (_frame, output) => {
+          qaHistoryRef.current = [
+            { role: 'user', text: ftNow.modes.galleryDescribeTitle },
+            { role: 'model', text: output },
+          ];
+        },
+      },
+    );
+  }, [runVisionTask]);
+
+  const handleInspectGalleryImage = useCallback(
+    (dataUrl: string, mode: 'read' | 'describe' = 'read') => {
+      const ftNow = getFeatureTranslations(languageRef.current);
+      const isDescribe = mode === 'describe';
+      const title = isDescribe
+        ? ftNow.modes.galleryDescribeTitle
+        : ftNow.modes.galleryReadTitle;
+
+      lastCapturedImageRef.current = {
+        image: dataUrl,
+        timestamp: Date.now(),
+      };
+      qaHistoryRef.current = [];
+
+      void runVisionTask(
+        title,
+        ftNow.modes.galleryLoading,
+        isDescribe ? describeScene : readTextAndCurrency,
+        {
+          overrideFrame: dataUrl,
+          resetMemory: true,
+          onSuccess: (_frame, output) => {
+            qaHistoryRef.current = [
+              { role: 'user', text: title },
+              { role: 'model', text: output },
+            ];
+          },
+        },
+      );
+    },
+    [runVisionTask],
+  );
+
   const handleMedicineExpiry = useCallback(() => {
     const ft = getFeatureTranslations(languageRef.current);
     void runVisionTask(
@@ -636,6 +916,7 @@ export function App() {
       (frame, lang) => checkMedicineAndExpiry(frame, lang, '2026-12-03'),
       {
         resetMemory: true,
+        requireSharpFrame: true,
         onSuccess: (_frame, output) => {
           qaHistoryRef.current = [
             { role: 'user', text: ft.modes.medicineTitle },
@@ -672,6 +953,7 @@ export function App() {
       summarizeBillReceipt,
       {
         resetMemory: true,
+        requireSharpFrame: true,
         onSuccess: (_frame, output) => {
           qaHistoryRef.current = [
             { role: 'user', text: ft.modes.receiptTitle },
@@ -755,6 +1037,13 @@ export function App() {
       const frame = cameraRef.current?.captureFrame() ?? null;
       const output = await describeLocationWithGps(frame, coords, activeLang);
       lastResultRef.current = output;
+      setScanHistory(
+        addScanHistoryEntry({
+          mode: ft.modes.locationTitle,
+          text: output,
+          language: activeLang,
+        }),
+      );
       setCaption({
         title: ft.modes.locationTitle,
         text: output,
@@ -928,6 +1217,26 @@ export function App() {
     });
   }, [caption]);
 
+  const handleReplayScan = useCallback((entry: ScanHistoryEntry) => {
+    void speechService.unlockAll();
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    lastResultRef.current = entry.text;
+    setCaption({
+      title: entry.mode,
+      text: entry.text,
+      kind: 'result',
+    });
+    speechService.speak(entry.text, PRIORITY.NORMAL, entry.language, {
+      source: 'AI_ASSISTANT',
+      replaceNormal: true,
+    });
+  }, []);
+
+  const handleClearHistory = useCallback(() => {
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    setScanHistory(clearScanHistory());
+  }, []);
+
   const handleSwitchCamera = useCallback(async () => {
     void speechService.unlockAll();
     speechService.vibrate(HAPTIC_PATTERNS.TAP);
@@ -1006,6 +1315,21 @@ export function App() {
           case 'DESCRIBE_SCENE':
             handleDescribeScene();
             break;
+          case 'DESCRIBE_PHOTO':
+            handleDescribePhoto();
+            break;
+          case 'FIND_OBJECT':
+            handleStartFindObject(intent.target);
+            break;
+          case 'FIND_STOP':
+            handleStopFindObject();
+            break;
+          case 'FIND_WHERE_IS_IT':
+            handleWhereIsTarget();
+            break;
+          case 'SET_SPEECH_RATE':
+            handleSpeechRateCommand(intent.action);
+            break;
           case 'MEDICINE_EXPIRY':
             handleMedicineExpiry();
             break;
@@ -1073,6 +1397,7 @@ export function App() {
   }, [
     handleBillReceipt,
     handleColorOutfit,
+    handleDescribePhoto,
     handleDescribeScene,
     handleEmergencySos,
     handleMedicineExpiry,
@@ -1081,9 +1406,13 @@ export function App() {
     handleRepeatLast,
     handleSetLanguage,
     handleSetTorch,
+    handleSpeechRateCommand,
+    handleStartFindObject,
+    handleStopFindObject,
     handleSwitchCamera,
     handleVisualQuestion,
     handleWhereAmI,
+    handleWhereIsTarget,
     setRadarState,
     setSonarState,
     voiceActive,
@@ -1293,6 +1622,8 @@ export function App() {
             radarActive={radarActive}
             isScanning={isAnalyzing}
             autoTorchEnabled={autoTorchEnabled}
+            findTarget={findTarget}
+            matchedTargetId={matchedTargetId}
             language={language}
             obstacles={obstacles}
             lanes={lanes}
@@ -1305,9 +1636,13 @@ export function App() {
           />
         </div>
 
-        {/* Status Indicator Bar + Torch Dot + L / C / R Lane Pills */}
+        {/* Status Indicator Bar + Torch Dot + Stop Find + L / C / R Lane Pills */}
         <div className="relative z-10 flex items-center justify-between gap-2 px-2.5 pt-2 sm:px-3 sm:pt-2.5">
-          <div className="flex min-w-0 items-center gap-1.5 rounded-lg border-2 border-[#FFD60A] bg-black/90 px-2 py-1">
+          <div
+            className={`flex min-w-0 items-center gap-1.5 rounded-lg border-2 bg-black/90 px-2 py-1 ${
+              findTarget ? 'border-[#00E5FF]' : 'border-[#FFD60A]'
+            }`}
+          >
             <span
               aria-label={cameraStateShort}
               title={cameraStateShort}
@@ -1323,9 +1658,11 @@ export function App() {
               className={`truncate text-xs font-black leading-tight tracking-wide sm:text-sm ${
                 anyCritical && radarActive
                   ? 'text-[#FF3B30]'
-                  : isAnalyzing
-                    ? 'text-[#30D158]'
-                    : 'text-[#FFD60A]'
+                  : findTarget
+                    ? 'text-[#00E5FF]'
+                    : isAnalyzing
+                      ? 'text-[#30D158]'
+                      : 'text-[#FFD60A]'
               }`}
             >
               {radarStatusLabel}
@@ -1337,6 +1674,20 @@ export function App() {
             role="group"
             aria-label="Spatial lane status"
           >
+            {findTarget && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleStopFindObject();
+                }}
+                aria-label={f.findObject.stopFind}
+                className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border-2 border-[#00E5FF] bg-black px-2 py-1 text-[11px] font-black text-[#00E5FF] active:scale-95"
+              >
+                <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{f.findObject.stopFind}</span>
+              </button>
+            )}
             {(
               [
                 {
@@ -1606,11 +1957,31 @@ export function App() {
           wearableEnabled={wearableEnabled}
           savedContactsCount={savedContactsCount}
           emergencyPhone={emergencyPhone}
+          speechRate={speechRate}
+          activeFindTarget={findTarget}
+          scanHistory={scanHistory}
           onSwitchCamera={() => void handleSwitchCamera()}
           onToggleAutoTorch={handleToggleAutoTorch}
           onToggleSonar={handleToggleSonar}
           onToggleWearable={handleToggleWearable}
           onEmergencyPhoneChange={handleEmergencyPhoneChange}
+          onSpeechRateChange={(rate) => handleSpeechRateChange(rate, true)}
+          onStartFindObject={handleStartFindObject}
+          onStopFindObject={handleStopFindObject}
+          onInspectGalleryImage={(dataUrl) =>
+            handleInspectGalleryImage(dataUrl, 'read')
+          }
+          onGalleryError={(errMsg) => {
+            soundService.playAlert();
+            speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+            setCaption({
+              title: t.captions.analysisErrorTitle,
+              text: errMsg,
+              kind: 'error',
+            });
+          }}
+          onReplayScan={handleReplayScan}
+          onClearHistory={handleClearHistory}
           onOpenContacts={() => {
             setSettingsModalOpen(false);
             setContactsModalOpen(true);

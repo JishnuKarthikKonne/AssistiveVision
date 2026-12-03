@@ -8,15 +8,17 @@ import {
 } from 'react';
 import { Camera, RefreshCw } from 'lucide-react';
 import {
+  FRAME_QUALITY_CONFIG,
   RADAR_CONFIG,
   TORCH_CONFIG,
   type LanguageCode,
 } from '../config/appConfig';
 import { getTranslations, translateObjectLabel } from '../i18n/translations';
-import type {
-  DetectedObstacle,
-  Lane,
-  LaneSummary,
+import {
+  matchesTargetQuery,
+  type DetectedObstacle,
+  type Lane,
+  type LaneSummary,
 } from '../services/obstacleService';
 import { soundService } from '../services/soundService';
 import { HAPTIC_PATTERNS, speechService } from '../services/speechService';
@@ -32,9 +34,17 @@ export interface CameraInfo {
   error: string | null;
 }
 
+export interface FrameQualityResult {
+  ready: boolean;
+  blurryOrDark: boolean;
+  sharpnessScore: number;
+  luminance: number;
+}
+
 export interface CameraFeedHandle {
   switchCamera: () => Promise<CameraInfo>;
   captureFrame: () => string | null;
+  analyzeFrameQuality: () => FrameQualityResult;
   getVideoElement: () => HTMLVideoElement | null;
   retryCamera: () => Promise<void>;
   setAutoTorch: (enabled: boolean) => void;
@@ -46,6 +56,8 @@ interface CameraFeedProps {
   radarActive: boolean;
   isScanning?: boolean;
   autoTorchEnabled?: boolean;
+  findTarget?: string | null;
+  matchedTargetId?: string | null;
   language: LanguageCode;
   obstacles: DetectedObstacle[];
   lanes: Record<Lane, LaneSummary>;
@@ -182,6 +194,8 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       radarActive,
       isScanning = false,
       autoTorchEnabled = true,
+      findTarget = null,
+      matchedTargetId = null,
       language,
       obstacles,
       lanes,
@@ -195,6 +209,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const activeStreamRef = useRef<MediaStream | null>(null);
     const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const qualityCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const isEffectCancelledRef = useRef<boolean>(false);
     const cameraStatusRef = useRef<CameraStatus>('STARTING');
     const startingRef = useRef<boolean>(false);
@@ -680,6 +695,97 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
         },
 
+        analyzeFrameQuality: (): FrameQualityResult => {
+          const video = videoRef.current;
+          if (
+            !video ||
+            video.readyState < 2 ||
+            video.videoWidth <= 0 ||
+            video.videoHeight <= 0
+          ) {
+            return {
+              ready: false,
+              blurryOrDark: true,
+              sharpnessScore: 0,
+              luminance: 0,
+            };
+          }
+
+          const w = 160;
+          const h = 120;
+          let qCanvas = qualityCanvasRef.current;
+          if (!qCanvas) {
+            qCanvas = document.createElement('canvas');
+            qCanvas.width = w;
+            qCanvas.height = h;
+            qualityCanvasRef.current = qCanvas;
+          }
+
+          const ctx = qCanvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) {
+            return {
+              ready: true,
+              blurryOrDark: false,
+              sharpnessScore: 100,
+              luminance: 128,
+            };
+          }
+
+          ctx.drawImage(video, 0, 0, w, h);
+          const pixels = ctx.getImageData(0, 0, w, h).data;
+          const gray = new Float32Array(w * h);
+          let lumaSum = 0;
+
+          for (let i = 0; i < w * h; i += 1) {
+            const idx = i * 4;
+            const lum =
+              0.299 * pixels[idx] +
+              0.587 * pixels[idx + 1] +
+              0.114 * pixels[idx + 2];
+            gray[i] = lum;
+            lumaSum += lum;
+          }
+
+          const luminance = lumaSum / (w * h);
+          let lapSum = 0;
+          let lapSqSum = 0;
+          let lapCount = 0;
+
+          for (let y = 1; y < h - 1; y += 1) {
+            const row = y * w;
+            for (let x = 1; x < w - 1; x += 1) {
+              const idx = row + x;
+              const lap =
+                4 * gray[idx] -
+                gray[idx - 1] -
+                gray[idx + 1] -
+                gray[idx - w] -
+                gray[idx + w];
+              lapSum += lap;
+              lapSqSum += lap * lap;
+              lapCount += 1;
+            }
+          }
+
+          const meanLap = lapCount > 0 ? lapSum / lapCount : 0;
+          const sharpnessScore =
+            lapCount > 0
+              ? Math.max(0, lapSqSum / lapCount - meanLap * meanLap)
+              : 0;
+          const isTooDark =
+            luminance < FRAME_QUALITY_CONFIG.minDarkLuminance &&
+            !torchService.isTorchOn();
+          const isTooBlurry =
+            sharpnessScore < FRAME_QUALITY_CONFIG.minSharpnessScore;
+
+          return {
+            ready: true,
+            blurryOrDark: isTooDark || isTooBlurry,
+            sharpnessScore,
+            luminance,
+          };
+        },
+
         getVideoElement: () => videoRef.current,
 
         retryCamera: async () => {
@@ -791,16 +897,41 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           const dw = width * scale;
           const dh = height * scale;
 
-          const color =
-            obstacle.tier === 'CRITICAL'
+          const isTarget =
+            (matchedTargetId !== null && obstacle.id === matchedTargetId) ||
+            (findTarget !== null &&
+              matchesTargetQuery(obstacle.label, findTarget));
+
+          const color = isTarget
+            ? '#00E5FF'
+            : obstacle.tier === 'CRITICAL'
               ? '#FF3B30'
               : obstacle.tier === 'WARNING'
                 ? '#FFD60A'
                 : '#FFFFFF';
 
           ctx.strokeStyle = color;
-          ctx.lineWidth = obstacle.tier === 'CRITICAL' ? 4 : 3;
+          ctx.lineWidth = isTarget || obstacle.tier === 'CRITICAL' ? 4 : 3;
           ctx.strokeRect(dx, dy, dw, dh);
+
+          if (isTarget) {
+            const cx = dx + dw / 2;
+            const cy = dy + dh / 2;
+            const radius = Math.max(12, Math.min(28, Math.min(dw, dh) * 0.28));
+            const tick = radius + 8;
+
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.moveTo(cx - tick, cy);
+            ctx.lineTo(cx - radius * 0.45, cy);
+            ctx.moveTo(cx + radius * 0.45, cy);
+            ctx.lineTo(cx + tick, cy);
+            ctx.moveTo(cx, cy - tick);
+            ctx.lineTo(cx, cy - radius * 0.45);
+            ctx.moveTo(cx, cy + radius * 0.45);
+            ctx.lineTo(cx, cy + tick);
+            ctx.stroke();
+          }
 
           const localizedObj = translateObjectLabel(
             obstacle.label,
@@ -835,7 +966,15 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       }
 
       ctx.restore();
-    }, [containerSize, lanes, language, obstacles, radarActive]);
+    }, [
+      containerSize,
+      findTarget,
+      lanes,
+      language,
+      matchedTargetId,
+      obstacles,
+      radarActive,
+    ]);
 
     const t = getTranslations(language);
 

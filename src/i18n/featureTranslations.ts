@@ -17,10 +17,47 @@ export interface FeatureTranslations {
     locationTitle: string;
     locationLoading: string;
     sosTitle: string;
+    galleryReadTitle: string;
+    galleryDescribeTitle: string;
+    galleryLoading: string;
+    findTitle: string;
   };
   announcements: {
     openingEmergencySms: string;
     locationUnavailable: string;
+    blurryOrDarkFrame: string;
+    galleryError: string;
+    speechRateUpdated: string;
+  };
+  findObject: {
+    searchingStatus: string;
+    spottedHud: string;
+    spottedSpeech: string;
+    notVisibleYet: string;
+    stoppedSpeech: string;
+    stopFind: string;
+    sectionTitle: string;
+    sectionSub: string;
+    placeholder: string;
+    startBtn: string;
+    presets: {
+      phone: string;
+      bag: string;
+      bottle: string;
+      chair: string;
+    };
+    clock: {
+      ten: string;
+      eleven: string;
+      twelve: string;
+      one: string;
+      two: string;
+    };
+    distance: {
+      armsReach: string;
+      fewSteps: string;
+      acrossRoom: string;
+    };
   };
   settings: {
     autoTorch: string;
@@ -28,6 +65,20 @@ export interface FeatureTranslations {
     emergencyPhone: string;
     emergencyPhonePlaceholder: string;
     emergencyPhoneHint: string;
+    speechRateTitle: string;
+    speechRateSub: string;
+    speechRateSlow: string;
+    speechRateNormal: string;
+    speechRateFast: string;
+    speechRateRapid: string;
+    inspectGallery: string;
+    inspectGallerySub: string;
+    recentScansTitle: string;
+    recentScansEmpty: string;
+    replay: string;
+    copy: string;
+    copied: string;
+    clearHistory: string;
   };
 }
 
@@ -49,12 +100,50 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       locationTitle: 'WHERE AM I',
       locationLoading: 'Checking GPS coordinates and surroundings…',
       sosTitle: 'EMERGENCY SOS',
+      galleryReadTitle: 'PHOTO TEXT & CURRENCY',
+      galleryDescribeTitle: 'PHOTO DESCRIPTION',
+      galleryLoading: 'Inspecting selected gallery image…',
+      findTitle: 'FIND OBJECT RADAR',
     },
     announcements: {
       openingEmergencySms:
         'Opening emergency message with your live GPS location',
       locationUnavailable:
         'Unable to get GPS location. Please enable location services and try again.',
+      blurryOrDarkFrame:
+        'Image is too blurry or dark. Hold steady and try again',
+      galleryError: 'Unable to read the selected image. Please choose another photo.',
+      speechRateUpdated: 'Voice speed set to {rate} times',
+    },
+    findObject: {
+      searchingStatus: 'FINDING: {target}',
+      spottedHud: '{target} • {clock}',
+      spottedSpeech: '{target} found at {clock}, {distance}',
+      notVisibleYet: '{target} is not in view yet. Pan the camera slowly.',
+      stoppedSpeech: 'Stopped searching for {target}',
+      stopFind: 'STOP FIND',
+      sectionTitle: 'FIND OBJECT RADAR',
+      sectionSub: 'Directional clock-face & haptic lock-on',
+      placeholder: 'e.g. phone, bottle, bag, chair',
+      startBtn: 'FIND',
+      presets: {
+        phone: 'Phone',
+        bag: 'Bag',
+        bottle: 'Bottle',
+        chair: 'Chair',
+      },
+      clock: {
+        ten: "10 o'clock",
+        eleven: "11 o'clock",
+        twelve: "12 o'clock, straight ahead",
+        one: "1 o'clock",
+        two: "2 o'clock",
+      },
+      distance: {
+        armsReach: "within arm's reach",
+        fewSteps: 'a few steps away',
+        acrossRoom: 'across the room',
+      },
     },
     settings: {
       autoTorch: 'FLASHLIGHT / AUTO-TORCH',
@@ -62,6 +151,20 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       emergencyPhone: 'Emergency Contact Phone',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'Used for voice SOS emergency SMS',
+      speechRateTitle: 'VOICE SPEECH SPEED',
+      speechRateSub: 'Controls AI spoken playback speed',
+      speechRateSlow: 'Slow',
+      speechRateNormal: 'Normal',
+      speechRateFast: 'Fast',
+      speechRateRapid: 'Rapid',
+      inspectGallery: 'INSPECT PHOTO FROM GALLERY',
+      inspectGallerySub: 'Read text or notes from saved/WhatsApp photos',
+      recentScansTitle: 'RECENT SCANS',
+      recentScansEmpty: 'No recent scans saved yet.',
+      replay: 'Replay',
+      copy: 'Copy',
+      copied: 'Copied',
+      clearHistory: 'Clear',
     },
   },
 
@@ -82,12 +185,50 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       locationTitle: 'मैं कहाँ हूँ',
       locationLoading: 'GPS स्थान और आस-पास का विवरण जाँचा जा रहा है…',
       sosTitle: 'आपातकालीन SOS',
+      galleryReadTitle: 'फ़ोटो पाठ और मुद्रा',
+      galleryDescribeTitle: 'फ़ोटो विवरण',
+      galleryLoading: 'चुनी हुई फ़ोटो की जाँच हो रही है…',
+      findTitle: 'वस्तु खोज रडार',
     },
     announcements: {
       openingEmergencySms:
         'आपके लाइव GPS स्थान के साथ आपातकालीन संदेश खोला जा रहा है',
       locationUnavailable:
         'GPS स्थान नहीं मिल सका। कृपया लोकेशन सेवा चालू करें।',
+      blurryOrDarkFrame:
+        'तस्वीर बहुत धुंधली या अंधेरी है। हाथ स्थिर रखकर फिर से कोशिश करें',
+      galleryError: 'चुनी गई फ़ोटो पढ़ी नहीं जा सकी। कृपया दूसरी फ़ोटो चुनें।',
+      speechRateUpdated: 'बोलने की गति {rate} गुना सेट की गई',
+    },
+    findObject: {
+      searchingStatus: 'खोज: {target}',
+      spottedHud: '{target} • {clock}',
+      spottedSpeech: '{target} {clock} दिशा में मिला, {distance}',
+      notVisibleYet: '{target} अभी दिखाई नहीं दे रहा। कैमरा धीरे घुमाएँ।',
+      stoppedSpeech: '{target} की खोज बंद की गई',
+      stopFind: 'खोज रोकें',
+      sectionTitle: 'वस्तु खोज रडार',
+      sectionSub: 'घड़ी-दिशा और वाइब्रेशन लॉक-ऑन',
+      placeholder: 'जैसे फ़ोन, बोतल, बैग, कुर्सी',
+      startBtn: 'खोजें',
+      presets: {
+        phone: 'फ़ोन',
+        bag: 'बैग',
+        bottle: 'बोतल',
+        chair: 'कुर्सी',
+      },
+      clock: {
+        ten: '10 बजे की दिशा',
+        eleven: '11 बजे की दिशा',
+        twelve: '12 बजे की दिशा, बिल्कुल सामने',
+        one: '1 बजे की दिशा',
+        two: '2 बजे की दिशा',
+      },
+      distance: {
+        armsReach: 'हाथ की पहुँच में',
+        fewSteps: 'कुछ कदम दूर',
+        acrossRoom: 'कमरे के पार',
+      },
     },
     settings: {
       autoTorch: 'फ़्लैशलाइट / ऑटो-टॉर्च',
@@ -95,6 +236,20 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       emergencyPhone: 'आपातकालीन संपर्क फ़ोन नंबर',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'वॉइस SOS आपातकालीन SMS के लिए उपयोग होता है',
+      speechRateTitle: 'बोलने की गति',
+      speechRateSub: 'AI आवाज़ की गति नियंत्रित करता है',
+      speechRateSlow: 'धीमी',
+      speechRateNormal: 'सामान्य',
+      speechRateFast: 'तेज़',
+      speechRateRapid: 'अति तेज़',
+      inspectGallery: 'गैलरी से फ़ोटो जाँचें',
+      inspectGallerySub: 'WhatsApp या गैलरी फ़ोटो से लिखा हुआ पढ़े',
+      recentScansTitle: 'हाल के स्कैन',
+      recentScansEmpty: 'अभी कोई हालिया स्कैन सहेजा नहीं गया है।',
+      replay: 'फिर सुनें',
+      copy: 'कॉपी',
+      copied: 'कॉपी हुआ',
+      clearHistory: 'साफ़ करें',
     },
   },
 
@@ -115,12 +270,50 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       locationTitle: 'நான் எங்கே',
       locationLoading: 'GPS இடம் மற்றும் சுற்றுப்புறத்தை ஆய்வு செய்கிறது…',
       sosTitle: 'அவசர SOS',
+      galleryReadTitle: 'புகைப்பட உரை & பணம்',
+      galleryDescribeTitle: 'புகைப்பட விளக்கம்',
+      galleryLoading: 'தேர்ந்தெடுத்த படத்தை ஆய்வு செய்கிறது…',
+      findTitle: 'பொருள் தேடல் ரேடார்',
     },
     announcements: {
       openingEmergencySms:
         'உங்கள் நேரடி GPS இடத்துடன் அவசர செய்தி திறக்கப்படுகிறது',
       locationUnavailable:
         'GPS இடம் பெற முடியவில்லை. லொகேஷன் சேவையை இயக்கவும்.',
+      blurryOrDarkFrame:
+        'படம் மிகவும் மங்கலாகவோ இருட்டாகவோ உள்ளது. அசையாமல் பிடித்து மீண்டும் முயற்சிக்கவும்',
+      galleryError: 'தேர்ந்தெடுத்த படத்தைப் படிக்க முடியவில்லை. வேறு படத்தைத் தேர்வு செய்யவும்.',
+      speechRateUpdated: 'பேச்சு வேகம் {rate} மடங்காக அமைக்கப்பட்டது',
+    },
+    findObject: {
+      searchingStatus: 'தேடல்: {target}',
+      spottedHud: '{target} • {clock}',
+      spottedSpeech: '{target} {clock} திசையில் உள்ளது, {distance}',
+      notVisibleYet: '{target} இன்னும் தெரியவில்லை. கேமராவை மெதுவாக திருப்பவும்.',
+      stoppedSpeech: '{target} தேடல் நிறுத்தப்பட்டது',
+      stopFind: 'தேடல் நிறுத்து',
+      sectionTitle: 'பொருள் தேடல் ரேடார்',
+      sectionSub: 'கடிகார திசை & அதிர்வு வழிகாட்டி',
+      placeholder: 'எ.கா. போன், பாட்டில், பை, நாற்காலி',
+      startBtn: 'தேடு',
+      presets: {
+        phone: 'போன்',
+        bag: 'பை',
+        bottle: 'பாட்டில்',
+        chair: 'நாற்காலி',
+      },
+      clock: {
+        ten: '10 மணி திசை',
+        eleven: '11 மணி திசை',
+        twelve: '12 மணி திசை, நேர் முன்னால்',
+        one: '1 மணி திசை',
+        two: '2 மணி திசை',
+      },
+      distance: {
+        armsReach: 'கை எட்டும் தூரத்தில்',
+        fewSteps: 'சில அடிகள் தூரத்தில்',
+        acrossRoom: 'அறையின் மறுபுறத்தில்',
+      },
     },
     settings: {
       autoTorch: 'ஃப்ளாஷ்லைட் / ஆட்டோ-டார்ச்',
@@ -128,6 +321,20 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       emergencyPhone: 'அவசர தொடர்பு எண்',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'குரல் SOS அவசர SMSக்கு பயன்படும்',
+      speechRateTitle: 'குரல் பேச்சு வேகம்',
+      speechRateSub: 'AI குரல் வேகத்தை மாற்றும்',
+      speechRateSlow: 'மெதுவு',
+      speechRateNormal: 'சாதாரணம்',
+      speechRateFast: 'வேகம்',
+      speechRateRapid: 'அதிவேகம்',
+      inspectGallery: 'கேலரி படத்தை ஆய்வு செய்',
+      inspectGallerySub: 'WhatsApp அல்லது கேலரி படங்களின் எழுத்தைப் படிக்க',
+      recentScansTitle: 'சமீபத்திய ஸ்கேன்கள்',
+      recentScansEmpty: 'சமீபத்திய ஸ்கேன்கள் இன்னும் இல்லை.',
+      replay: 'மீண்டும் கேள்',
+      copy: 'நகலெடு',
+      copied: 'நகலெடுக்கப்பட்டது',
+      clearHistory: 'அழி',
     },
   },
 
@@ -148,12 +355,50 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       locationTitle: 'నేను ఎక్కడ ఉన్నాను',
       locationLoading: 'GPS స్థానం మరియు పరిసరాలు తనిఖీ చేస్తోంది…',
       sosTitle: 'అత్యవసర SOS',
+      galleryReadTitle: 'ఫోటో టెక్స్ట్ & కరెన్సీ',
+      galleryDescribeTitle: 'ఫోటో వివరణ',
+      galleryLoading: 'ఎంచుకున్న గ్యాలరీ ఫోటోను పరిశీలిస్తోంది…',
+      findTitle: 'వస్తువు శోధన రాడార్',
     },
     announcements: {
       openingEmergencySms:
         'మీ లైవ్ GPS స్థానంతో అత్యవసర సందేశం తెరవబడుతోంది',
       locationUnavailable:
         'GPS స్థానం పొందలేకపోయాము. దయచేసి లొకేషన్ ఆన్ చేయండి.',
+      blurryOrDarkFrame:
+        'చిత్రం మసకగా లేదా చీకటిగా ఉంది. కెమెరాను స్థిరంగా పట్టుకుని మళ్ళీ ప్రయత్నించండి',
+      galleryError: 'ఎంచుకున్న ఫోటోను చదవలేకపోయాము. దయచేసి మరొక ఫోటో ఎంచుకోండి.',
+      speechRateUpdated: 'మాట వేగం {rate} రెట్లుగా సెట్ చేయబడింది',
+    },
+    findObject: {
+      searchingStatus: 'వెతుకుతోంది: {target}',
+      spottedHud: '{target} • {clock}',
+      spottedSpeech: '{target} {clock} దిశలో ఉంది, {distance}',
+      notVisibleYet: '{target} ఇంకా కనిపించడం లేదు. కెమెరాను మెల్లగా తిప్పండి.',
+      stoppedSpeech: '{target} శోధన ఆపివేయబడింది',
+      stopFind: 'శోధన ఆపు',
+      sectionTitle: 'వస్తువు శోధన రాడార్',
+      sectionSub: 'గడియార దిశ & వైబ్రేషన్ లాక్-ఆన్',
+      placeholder: 'ఉదా. ఫోన్, సీసా, బ్యాగ్, కుర్చీ',
+      startBtn: 'వెతుకు',
+      presets: {
+        phone: 'ఫోన్',
+        bag: 'బ్యాగ్',
+        bottle: 'సీసా',
+        chair: 'కుర్చీ',
+      },
+      clock: {
+        ten: '10 గంటల దిశలో',
+        eleven: '11 గంటల దిశలో',
+        twelve: '12 గంటల దిశలో, సరిగ్గా ముందు',
+        one: '1 గంట దిశలో',
+        two: '2 గంటల దిశలో',
+      },
+      distance: {
+        armsReach: 'చేతికి అందే దూరంలో',
+        fewSteps: 'కొన్ని అడుగుల దూరంలో',
+        acrossRoom: 'గది అవతలి వైపు',
+      },
     },
     settings: {
       autoTorch: 'ఫ్లాష్‌లైట్ / ఆటో-టార్చ్',
@@ -161,6 +406,20 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       emergencyPhone: 'అత్యవసర సంప్రదింపు ఫోన్ నంబర్',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'వాయిస్ SOS అత్యవసర SMS కోసం ఉపయోగించబడుతుంది',
+      speechRateTitle: 'వాయిస్ వేగం',
+      speechRateSub: 'AI మాట్లాడే వేగాన్ని నియంత్రిస్తుంది',
+      speechRateSlow: 'నెమ్మది',
+      speechRateNormal: 'సాధారణం',
+      speechRateFast: 'వేగం',
+      speechRateRapid: 'అతి వేగం',
+      inspectGallery: 'గ్యాలరీ నుండి ఫోటో పరిశీలించు',
+      inspectGallerySub: 'WhatsApp లేదా సేవ్ చేసిన ఫోటోలలోని టెక్స్ట్ చదువుతుంది',
+      recentScansTitle: 'ఇటీవలి స్కాన్‌లు',
+      recentScansEmpty: 'ఇటీవలి స్కాన్‌లు ఇంకా లేవు.',
+      replay: 'మళ్ళీ విను',
+      copy: 'కాపీ',
+      copied: 'కాపీ అయింది',
+      clearHistory: 'క్లియర్',
     },
   },
 
@@ -181,12 +440,50 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       locationTitle: 'ನಾನು ಎಲ್ಲಿದ್ದೇನೆ',
       locationLoading: 'GPS ಸ್ಥಳ ಮತ್ತು ಸುತ್ತಮುತ್ತಲನ್ನು ಪರಿಶೀಲಿಸುತ್ತಿದೆ…',
       sosTitle: 'ತುರ್ತು SOS',
+      galleryReadTitle: 'ಫೋಟೋ ಪಠ್ಯ ಮತ್ತು ಹಣ',
+      galleryDescribeTitle: 'ಫೋಟೋ ವಿವರಣೆ',
+      galleryLoading: 'ಆಯ್ದ ಗ್ಯಾಲರಿ ಚಿತ್ರವನ್ನು ಪರಿಶೀಲಿಸುತ್ತಿದೆ…',
+      findTitle: 'ವಸ್ತು ಹುಡುಕಾಟ ರೇಡಾರ್',
     },
     announcements: {
       openingEmergencySms:
         'ನಿಮ್ಮ ಲೈವ್ GPS ಸ್ಥಳದೊಂದಿಗೆ ತುರ್ತು ಸಂದೇಶವನ್ನು ತೆರೆಯಲಾಗುತ್ತಿದೆ',
       locationUnavailable:
         'GPS ಸ್ಥಳ ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಲೊಕೇಶನ್ ಆನ್ ಮಾಡಿ.',
+      blurryOrDarkFrame:
+        'ಚಿತ್ರವು ತುಂಬಾ ಮಸುಕಾಗಿದೆ ಅಥವಾ ಕತ್ತಲಾಗಿದೆ. ಸ್ಥಿರವಾಗಿ ಹಿಡಿದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ',
+      galleryError: 'ಆಯ್ದ ಚಿತ್ರವನ್ನು ಓದಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಬೇರೆ ಫೋಟೋ ಆಯ್ಕೆಮಾಡಿ.',
+      speechRateUpdated: 'ಧ್ವನಿ ವೇಗವನ್ನು {rate} ಪಟ್ಟು ಹೊಂದಿಸಲಾಗಿದೆ',
+    },
+    findObject: {
+      searchingStatus: 'ಹುಡುಕಾಟ: {target}',
+      spottedHud: '{target} • {clock}',
+      spottedSpeech: '{target} {clock} ದಿಕ್ಕಿನಲ್ಲಿದೆ, {distance}',
+      notVisibleYet: '{target} ಇನ್ನೂ ಕಾಣಿಸುತ್ತಿಲ್ಲ. ಕ್ಯಾಮೆರಾವನ್ನು ನಿಧಾನವಾಗಿ ತಿರುಗಿಸಿ.',
+      stoppedSpeech: '{target} ಹುಡುಕಾಟ ನಿಲ್ಲಿಸಲಾಗಿದೆ',
+      stopFind: 'ಹುಡುಕಾಟ ನಿಲ್ಲಿಸು',
+      sectionTitle: 'ವಸ್ತು ಹುಡುಕಾಟ ರೇಡಾರ್',
+      sectionSub: 'ಗಡಿಯಾರ ದಿಕ್ಕು ಮತ್ತು ವೈಬ್ರೇಶನ್ ಲಾಕ್-ಆನ್',
+      placeholder: 'ಉದಾ. ಫೋನ್, ಬಾಟಲಿ, ಬ್ಯಾಗ್, ಕುರ್ಚಿ',
+      startBtn: 'ಹುಡುಕು',
+      presets: {
+        phone: 'ಫೋನ್',
+        bag: 'ಬ್ಯಾಗ್',
+        bottle: 'ಬಾಟಲಿ',
+        chair: 'ಕುರ್ಚಿ',
+      },
+      clock: {
+        ten: '10 ಗಂಟೆ ದಿಕ್ಕು',
+        eleven: '11 ಗಂಟೆ ದಿಕ್ಕು',
+        twelve: '12 ಗಂಟೆ ದಿಕ್ಕು, ನೇರವಾಗಿ ಮುಂದೆ',
+        one: '1 ಗಂಟೆ ದಿಕ್ಕು',
+        two: '2 ಗಂಟೆ ದಿಕ್ಕು',
+      },
+      distance: {
+        armsReach: 'ಕೈಗೆಟಕುವ ದೂರದಲ್ಲಿ',
+        fewSteps: 'ಕೆಲವು ಹೆಜ್ಜೆ ದೂರದಲ್ಲಿ',
+        acrossRoom: 'ಕೋಣೆಯ ಆಚೆ ಬದಿಯಲ್ಲಿ',
+      },
     },
     settings: {
       autoTorch: 'ಫ್ಲ್ಯಾಶ್‌ಲೈಟ್ / ಆಟೋ-ಟಾರ್ಚ್',
@@ -194,6 +491,20 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       emergencyPhone: 'ತುರ್ತು ಸಂಪರ್ಕ ಫೋನ್ ಸಂಖ್ಯೆ',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'ಧ್ವನಿ SOS ತುರ್ತು SMS ಗಾಗಿ ಬಳಸಲಾಗುತ್ತದೆ',
+      speechRateTitle: 'ಧ್ವನಿ ವೇಗ',
+      speechRateSub: 'AI ಧ್ವನಿ ವೇಗವನ್ನು ನಿಯಂತ್ರಿಸುತ್ತದೆ',
+      speechRateSlow: 'ನಿಧಾನ',
+      speechRateNormal: 'ಸಾಮಾನ್ಯ',
+      speechRateFast: 'ವೇಗ',
+      speechRateRapid: 'ಅತಿ ವೇಗ',
+      inspectGallery: 'ಗ್ಯಾಲರಿ ಫೋಟೋ ಪರಿಶೀಲಿಸಿ',
+      inspectGallerySub: 'WhatsApp ಅಥವಾ ಸೇವ್ ಮಾಡಿದ ಫೋಟೋಗಳನ್ನು ಓದಲು',
+      recentScansTitle: 'ಇತ್ತೀಚಿನ ಸ್ಕ್ಯಾನ್‌ಗಳು',
+      recentScansEmpty: 'ಇತ್ತೀಚಿನ ಸ್ಕ್ಯಾನ್‌ಗಳು ಇನ್ನೂ ಇಲ್ಲ.',
+      replay: 'ಮತ್ತೆ ಕೇಳಿ',
+      copy: 'ಕಾಪಿ',
+      copied: 'ಕಾಪಿಯಾಗಿದೆ',
+      clearHistory: 'ತೆರವು',
     },
   },
 
@@ -214,12 +525,50 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       locationTitle: 'ഞാൻ എവിടെയാണ്',
       locationLoading: 'GPS സ്ഥാനവും ചുറ്റുപാടുകളും പരിശോധിക്കുന്നു…',
       sosTitle: 'അടിയന്തര SOS',
+      galleryReadTitle: 'ഫോട്ടോ എഴുത്തും പണവും',
+      galleryDescribeTitle: 'ഫോട്ടോ വിവരണം',
+      galleryLoading: 'തിരഞ്ഞെടുത്ത ഗാലറി ചിത്രം പരിശോധിക്കുന്നു…',
+      findTitle: 'വസ്തു തിരയൽ റഡാർ',
     },
     announcements: {
       openingEmergencySms:
         'നിങ്ങളുടെ ലൈവ് GPS സ്ഥാനത്തോടൊപ്പം അടിയന്തര സന്ദേശം തുറക്കുന്നു',
       locationUnavailable:
         'GPS സ്ഥാനം ലഭിച്ചില്ല. ദയവായി ലൊക്കേഷൻ സേവനം ഓണാക്കുക.',
+      blurryOrDarkFrame:
+        'ചിത്രം വളരെ മങ്ങിയതോ ഇരുണ്ടതോ ആണ്. അനങ്ങാതെ പിടിച്ച് വീണ്ടും ശ്രമിക്കുക',
+      galleryError: 'തിരഞ്ഞെടുത്ത ചിത്രം വായിക്കാൻ കഴിഞ്ഞില്ല. മറ്റൊരു ചിത്രം തിരഞ്ഞെടുക്കുക.',
+      speechRateUpdated: 'സംസാര വേഗത {rate} മടങ്ങായി ക്രമീകരിച്ചു',
+    },
+    findObject: {
+      searchingStatus: 'തിരയുന്നു: {target}',
+      spottedHud: '{target} • {clock}',
+      spottedSpeech: '{target} {clock} ദിശയിൽ കണ്ടെത്തി, {distance}',
+      notVisibleYet: '{target} ഇതുവരെ കാണുന്നില്ല. ക്യാമറ പതുക്കെ തിരിക്കുക.',
+      stoppedSpeech: '{target} തിരയുന്നത് നിർത്തി',
+      stopFind: 'തിരയൽ നിർത്തുക',
+      sectionTitle: 'വസ്തു തിരയൽ റഡാർ',
+      sectionSub: 'ഘടികാര ദിശയും വൈബ്രേഷൻ ലോക്ക്-ഓണും',
+      placeholder: 'ഉദാ. ഫോൺ, കുപ്പി, ബാഗ്, കസേര',
+      startBtn: 'തിരയുക',
+      presets: {
+        phone: 'ഫോൺ',
+        bag: 'ബാഗ്',
+        bottle: 'കുപ്പി',
+        chair: 'കസേര',
+      },
+      clock: {
+        ten: '10 മണി ദിശ',
+        eleven: '11 മണി ദിശ',
+        twelve: '12 മണി ദിശ, നേരെ മുന്നിൽ',
+        one: '1 മണി ദിശ',
+        two: '2 മണി ദിശ',
+      },
+      distance: {
+        armsReach: 'കൈയെത്തും ദൂരത്ത്',
+        fewSteps: 'കുറച്ച് ചുവടുകൾ അകലെ',
+        acrossRoom: 'മുറിയുടെ മറുവശത്ത്',
+      },
     },
     settings: {
       autoTorch: 'ഫ്ലാഷ്‌ലൈറ്റ് / ഓട്ടോ-ടോർച്ച്',
@@ -227,6 +576,20 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       emergencyPhone: 'അടിയന്തര ഫോൺ നമ്പർ',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'വോയ്സ് SOS അടിയന്തര SMS-നായി ഉപയോഗിക്കുന്നു',
+      speechRateTitle: 'ശബ്ദ വേഗത',
+      speechRateSub: 'AI സംസാര വേഗത നിയന്ത്രിക്കുന്നു',
+      speechRateSlow: 'പതുക്കെ',
+      speechRateNormal: 'സാധാരണ',
+      speechRateFast: 'വേഗം',
+      speechRateRapid: 'അതിവേഗം',
+      inspectGallery: 'ഗാലറി ഫോട്ടോ പരിശോധിക്കുക',
+      inspectGallerySub: 'WhatsApp അല്ലെങ്കിൽ ഗാലറി ഫോട്ടോകളിലെ എഴുത്ത് വായിക്കാൻ',
+      recentScansTitle: 'സമീപകാല സ്കാനുകൾ',
+      recentScansEmpty: 'സമീപകാല സ്കാനുകളൊന്നും ഇതുവരെ സേവ് ചെയ്തിട്ടില്ല.',
+      replay: 'വീണ്ടും കേൾക്കുക',
+      copy: 'കോപ്പി',
+      copied: 'കോപ്പി ചെയ്തു',
+      clearHistory: 'മായ്ക്കുക',
     },
   },
 };

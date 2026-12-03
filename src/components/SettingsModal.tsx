@@ -1,18 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Camera,
+  Check,
+  Copy,
+  Crosshair,
   Flashlight,
+  Gauge,
   Headphones,
+  History,
+  ImagePlus,
   Phone,
+  Play,
   SlidersHorizontal,
+  Trash2,
   Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { LanguageCode } from '../config/appConfig';
+import {
+  RADAR_CONFIG,
+  SPEECH_RATE_OPTIONS,
+  type LanguageCode,
+} from '../config/appConfig';
 import { getFeatureTranslations } from '../i18n/featureTranslations';
 import { formatTemplate, getTranslations } from '../i18n/translations';
+import type { ScanHistoryEntry } from '../services/scanHistoryService';
 
 interface SettingsModalProps {
   language: LanguageCode;
@@ -22,13 +35,58 @@ interface SettingsModalProps {
   wearableEnabled: boolean;
   savedContactsCount: number;
   emergencyPhone: string;
+  speechRate: number;
+  activeFindTarget: string | null;
+  scanHistory: ScanHistoryEntry[];
   onSwitchCamera: () => void;
   onToggleAutoTorch: () => void;
   onToggleSonar: () => void;
   onToggleWearable: () => void;
   onEmergencyPhoneChange: (phone: string) => void;
+  onSpeechRateChange: (rate: number) => void;
+  onStartFindObject: (target: string) => void;
+  onStopFindObject: () => void;
+  onInspectGalleryImage: (dataUrl: string) => void;
+  onGalleryError: (message: string) => void;
+  onReplayScan: (entry: ScanHistoryEntry) => void;
+  onClearHistory: () => void;
   onOpenContacts: () => void;
   onClose: () => void;
+}
+
+async function resizeGalleryImageToJpeg(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image load failed'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = RADAR_CONFIG.captureMaxWidth;
+    const largest = Math.max(img.naturalWidth, img.naturalHeight, 1);
+    const scale = largest > maxDim ? maxDim / largest : 1;
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas unavailable');
+    }
+
+    ctx.drawImage(img, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', RADAR_CONFIG.captureJpegQuality);
+    if (!dataUrl.startsWith('data:image/jpeg;base64,')) {
+      throw new Error('Invalid image encoding');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export function SettingsModal({
@@ -39,17 +97,33 @@ export function SettingsModal({
   wearableEnabled,
   savedContactsCount,
   emergencyPhone,
+  speechRate,
+  activeFindTarget,
+  scanHistory,
   onSwitchCamera,
   onToggleAutoTorch,
   onToggleSonar,
   onToggleWearable,
   onEmergencyPhoneChange,
+  onSpeechRateChange,
+  onStartFindObject,
+  onStopFindObject,
+  onInspectGalleryImage,
+  onGalleryError,
+  onReplayScan,
+  onClearHistory,
   onOpenContacts,
   onClose,
 }: SettingsModalProps) {
   const t = getTranslations(language).settingsModal;
-  const f = getFeatureTranslations(language).settings;
+  const ft = getFeatureTranslations(language);
+  const f = ft.settings;
+  const fo = ft.findObject;
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [phoneDraft, setPhoneDraft] = useState(emergencyPhone);
+  const [findQuery, setFindQuery] = useState(activeFindTarget ?? '');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -64,6 +138,41 @@ export function SettingsModal({
   const handlePhoneChange = (nextValue: string) => {
     setPhoneDraft(nextValue);
     onEmergencyPhoneChange(nextValue);
+  };
+
+  const handleFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    try {
+      const jpegDataUrl = await resizeGalleryImageToJpeg(file);
+      onClose();
+      onInspectGalleryImage(jpegDataUrl);
+    } catch {
+      onGalleryError(ft.announcements.galleryError);
+    }
+  };
+
+  const handleCopyScan = async (entry: ScanHistoryEntry) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(entry.text);
+      }
+      setCopiedId(entry.id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === entry.id ? null : prev));
+      }, 1500);
+    } catch {
+      // Ignore clipboard failures on restricted contexts.
+    }
+  };
+
+  const rateLabels: Record<number, string> = {
+    0.85: f.speechRateSlow,
+    1.0: f.speechRateNormal,
+    1.3: f.speechRateFast,
+    1.6: f.speechRateRapid,
   };
 
   return (
@@ -97,7 +206,160 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="mt-3 flex flex-1 flex-col gap-2.5 overflow-y-auto pr-1">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={(e) => void handleFileSelected(e)}
+          aria-label={f.inspectGallery}
+          className="sr-only"
+        />
+
+        <div className="mt-3 flex flex-1 flex-col gap-2.5 overflow-x-hidden overflow-y-auto pr-1">
+          {/* Gallery / WhatsApp Image Inspector */}
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            aria-label={f.inspectGallery}
+            className="flex min-h-15 shrink-0 w-full items-center justify-between gap-3 rounded-xl border-2 border-[#00E5FF] bg-neutral-950 px-3.5 py-2.5 text-left active:scale-[0.98]"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <ImagePlus
+                className="h-6 w-6 shrink-0 text-[#00E5FF]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="text-base font-black leading-tight text-white sm:text-lg">
+                  {f.inspectGallery}
+                </p>
+                <p className="text-xs font-semibold leading-tight text-[#00E5FF] sm:text-sm">
+                  {f.inspectGallerySub}
+                </p>
+              </div>
+            </div>
+          </button>
+
+          {/* Find Object Directional Radar Launcher */}
+          <div className="shrink-0 rounded-xl border-2 border-[#00E5FF]/80 bg-neutral-950 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Crosshair
+                  className="h-5 w-5 shrink-0 text-[#00E5FF]"
+                  aria-hidden="true"
+                />
+                <p className="truncate text-sm font-black text-[#00E5FF] sm:text-base">
+                  {fo.sectionTitle}
+                </p>
+              </div>
+              {activeFindTarget && (
+                <button
+                  type="button"
+                  onClick={onStopFindObject}
+                  className="shrink-0 rounded-lg border-2 border-[#FF3B30] bg-black px-2.5 py-1 text-xs font-black text-[#FF3B30] active:scale-95"
+                >
+                  {fo.stopFind}
+                </button>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs font-semibold text-neutral-300">
+              {fo.sectionSub}
+            </p>
+            <div className="mt-2 flex gap-2">
+              <input
+                type="text"
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && findQuery.trim()) {
+                    onStartFindObject(findQuery.trim());
+                    onClose();
+                  }
+                }}
+                placeholder={fo.placeholder}
+                aria-label={fo.sectionTitle}
+                className="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-white bg-black px-3 text-sm font-bold text-white placeholder:text-neutral-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const target = findQuery.trim() || 'bottle';
+                  onStartFindObject(target);
+                  onClose();
+                }}
+                className="min-h-11 shrink-0 rounded-xl border-2 border-[#00E5FF] bg-[#00E5FF] px-3.5 text-sm font-black text-black active:scale-95"
+              >
+                {fo.startBtn}
+              </button>
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'phone', label: fo.presets.phone },
+                  { id: 'bag', label: fo.presets.bag },
+                  { id: 'bottle', label: fo.presets.bottle },
+                  { id: 'chair', label: fo.presets.chair },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    onStartFindObject(preset.id);
+                    onClose();
+                  }}
+                  className="min-h-10 truncate rounded-lg border-2 border-white/70 bg-black px-1.5 py-1 text-xs font-black text-white active:scale-95"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* TTS Speech Speed Selector */}
+          <div className="shrink-0 rounded-xl border-2 border-white/80 bg-neutral-950 p-3">
+            <div className="flex items-center gap-2">
+              <Gauge
+                className="h-5 w-5 shrink-0 text-[#FFD60A]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-black text-[#FFD60A] sm:text-base">
+                  {f.speechRateTitle}
+                </p>
+                <p className="text-xs font-semibold text-neutral-300">
+                  {f.speechRateSub}
+                </p>
+              </div>
+            </div>
+            <div
+              className="mt-2 grid grid-cols-4 gap-1.5"
+              role="group"
+              aria-label={f.speechRateTitle}
+            >
+              {SPEECH_RATE_OPTIONS.map((rate) => {
+                const selected = Math.abs(speechRate - rate) < 0.05;
+                return (
+                  <button
+                    key={rate}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSpeechRateChange(rate)}
+                    className={`flex min-h-11 flex-col items-center justify-center rounded-xl border-2 px-1 py-1 text-xs font-black leading-tight active:scale-95 ${
+                      selected
+                        ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                        : 'border-white bg-black text-white'
+                    }`}
+                  >
+                    <span>{rate}×</span>
+                    <span className="truncate text-[10px] font-bold">
+                      {rateLabels[rate] ?? ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <button
             type="button"
             onClick={onSwitchCamera}
@@ -274,6 +536,88 @@ export function SettingsModal({
               {f.emergencyPhoneHint}
             </p>
           </div>
+
+          {/* Recent Scans History */}
+          <section
+            aria-label={f.recentScansTitle}
+            className="shrink-0 rounded-xl border-2 border-white/70 bg-neutral-950 p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <History
+                  className="h-5 w-5 shrink-0 text-[#FFD60A]"
+                  aria-hidden="true"
+                />
+                <h3 className="truncate text-sm font-black text-[#FFD60A] sm:text-base">
+                  {f.recentScansTitle}
+                </h3>
+              </div>
+              {scanHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearHistory}
+                  aria-label={f.clearHistory}
+                  className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-white/70 bg-black px-2 py-1 text-xs font-bold text-white active:scale-95"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{f.clearHistory}</span>
+                </button>
+              )}
+            </div>
+
+            {scanHistory.length === 0 ? (
+              <p className="mt-2 text-xs font-semibold text-neutral-400 sm:text-sm">
+                {f.recentScansEmpty}
+              </p>
+            ) : (
+              <ul className="mt-2 flex flex-col gap-2">
+                {scanHistory.map((item) => {
+                  const isCopied = copiedId === item.id;
+                  return (
+                    <li
+                      key={item.id}
+                      className="rounded-lg border border-white/40 bg-black p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-black text-[#FFD60A]">
+                        <span className="truncate">{item.mode}</span>
+                        <span className="shrink-0 text-neutral-400">
+                          {new Date(item.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <p className="mt-1 line-clamp-2 break-words text-xs font-semibold text-white sm:text-sm">
+                        {item.text}
+                      </p>
+                      <div className="mt-2 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onReplayScan(item)}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[#FFD60A] bg-black px-2.5 py-1 text-xs font-black text-[#FFD60A] active:scale-95"
+                        >
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{f.replay}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyScan(item)}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-white bg-black px-2.5 py-1 text-xs font-black text-white active:scale-95"
+                        >
+                          {isCopied ? (
+                            <Check className="h-3.5 w-3.5 text-[#30D158]" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{isCopied ? f.copied : f.copy}</span>
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
         </div>
 
         <button
