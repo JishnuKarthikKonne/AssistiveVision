@@ -17,6 +17,7 @@ import {
 export type Lane = 'LEFT' | 'CENTER' | 'RIGHT';
 export type ProximityTier = 'FAR' | 'WARNING' | 'CRITICAL';
 export type AlertUrgency = 'WARNING' | 'CRITICAL';
+export type SteeringDirection = 'LEFT' | 'RIGHT' | 'STOP';
 export type ClockDirectionKey = 'ten' | 'eleven' | 'twelve' | 'one' | 'two';
 export type TargetDistanceKey = 'armsReach' | 'fewSteps' | 'acrossRoom';
 
@@ -54,6 +55,13 @@ export interface LaneSummary {
   status: 'CLEAR' | 'WARNING' | 'CRITICAL';
   nearestLabel: string | null;
   obstacleCount: number;
+  clearanceScore: number;
+}
+
+export interface CollisionSteeringDecision {
+  direction: SteeringDirection;
+  message: string;
+  label: string;
 }
 
 export interface RadarAlertEvent {
@@ -71,6 +79,7 @@ export interface RadarAnalysisResult {
   isClear: boolean;
   fastApproach: boolean;
   alert: RadarAlertEvent | null;
+  collisionSteering: CollisionSteeringDecision | null;
   targetMatch: DetectedTargetMatch | null;
 }
 
@@ -204,6 +213,45 @@ function tierRank(tier: ProximityTier | 'CLEAR' | 'NONE'): number {
   return 0;
 }
 
+function computeObstacleThreat(
+  tier: ProximityTier,
+  areaRatio: number,
+  heightRatio: number,
+): number {
+  const areaFactor = Math.min(1, areaRatio / 0.25);
+  const heightFactor = Math.min(1, heightRatio / 0.65);
+  const raw = Math.max(areaFactor, heightFactor);
+  if (tier === 'CRITICAL') return Math.max(0.75, raw);
+  if (tier === 'WARNING') return Math.min(0.7, Math.max(0.35, raw));
+  return Math.min(0.28, raw * 0.6);
+}
+
+function createEmptyLanes(): Record<Lane, LaneSummary> {
+  return {
+    LEFT: {
+      lane: 'LEFT',
+      status: 'CLEAR',
+      nearestLabel: null,
+      obstacleCount: 0,
+      clearanceScore: 1,
+    },
+    CENTER: {
+      lane: 'CENTER',
+      status: 'CLEAR',
+      nearestLabel: null,
+      obstacleCount: 0,
+      clearanceScore: 1,
+    },
+    RIGHT: {
+      lane: 'RIGHT',
+      status: 'CLEAR',
+      nearestLabel: null,
+      obstacleCount: 0,
+      clearanceScore: 1,
+    },
+  };
+}
+
 class ObstacleService {
   private detector: ObjectDetector | null = null;
   private initPromise: Promise<ObjectDetector> | null = null;
@@ -288,12 +336,7 @@ class ObstacleService {
     language: LanguageCode = DEFAULT_LANGUAGE,
     findTarget: string | null = null,
   ): RadarAnalysisResult {
-    const emptyLanes: Record<Lane, LaneSummary> = {
-      LEFT: { lane: 'LEFT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
-      CENTER: { lane: 'CENTER', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
-      RIGHT: { lane: 'RIGHT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
-    };
-
+    const emptyLanes = createEmptyLanes();
     const t = getTranslations(language).radar;
 
     if (
@@ -309,6 +352,7 @@ class ObstacleService {
         isClear: true,
         fastApproach: false,
         alert: null,
+        collisionSteering: null,
         targetMatch: null,
       };
     }
@@ -328,7 +372,7 @@ class ObstacleService {
     );
   }
 
-  private analyzeDetections(
+  public analyzeDetections(
     detections: Detection[],
     frameWidth: number,
     frameHeight: number,
@@ -339,12 +383,9 @@ class ObstacleService {
     const t = getTranslations(language).radar;
     const frameArea = frameWidth * frameHeight;
     const obstacles: DetectedObstacle[] = [];
-
-    const lanes: Record<Lane, LaneSummary> = {
-      LEFT: { lane: 'LEFT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
-      CENTER: { lane: 'CENTER', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
-      RIGHT: { lane: 'RIGHT', status: 'CLEAR', nearestLabel: null, obstacleCount: 0 },
-    };
+    const lanes = createEmptyLanes();
+    const maxThreatByLane: Record<Lane, number> = { LEFT: 0, CENTER: 0, RIGHT: 0 };
+    const totalCountByLane: Record<Lane, number> = { LEFT: 0, CENTER: 0, RIGHT: 0 };
 
     const highestObstacleByLane: Record<Lane, DetectedObstacle | null> = {
       LEFT: null,
@@ -401,6 +442,11 @@ class ObstacleService {
       };
 
       obstacles.push(obstacle);
+      totalCountByLane[lane] += 1;
+      const threat = computeObstacleThreat(tier, areaRatio, heightRatio);
+      if (threat > maxThreatByLane[lane]) {
+        maxThreatByLane[lane] = threat;
+      }
 
       // Track 500ms sliding area history per ${category}_${lane} for fast-approach hazard detection.
       const historyKey = `${rawLabel}_${lane}`;
@@ -434,6 +480,12 @@ class ObstacleService {
       if (lanes[lane].status === 'CLEAR') {
         this.zoneCooldowns[lane].lastTier = 'NONE';
       }
+      const extraPenalty = Math.max(0, totalCountByLane[lane] - 1) * 0.08;
+      lanes[lane].clearanceScore = Number(
+        Math.max(0, Math.min(1, 1 - maxThreatByLane[lane] - extraPenalty)).toFixed(
+          3,
+        ),
+      );
     }
 
     const leftBlocked = lanes.LEFT.status !== 'CLEAR';
@@ -537,6 +589,7 @@ class ObstacleService {
     }
 
     let fastApproach = false;
+    let fastApproachObstacle: DetectedObstacle | null = null;
     for (const obs of obstacles) {
       if (obs.areaRatio < RADAR_CONFIG.approachMinArea) continue;
       const historyKey = `${obs.label}_${obs.lane}`;
@@ -547,6 +600,9 @@ class ObstacleService {
           sample.areaRatio > 0 &&
           obs.areaRatio >= sample.areaRatio * RADAR_CONFIG.approachMinExpansionRatio
         ) {
+          if (!fastApproachObstacle || obs.areaRatio > fastApproachObstacle.areaRatio) {
+            fastApproachObstacle = obs;
+          }
           if (nowMs - this.lastFastApproachTimeMs >= 900) {
             this.lastFastApproachTimeMs = nowMs;
             fastApproach = true;
@@ -554,7 +610,83 @@ class ObstacleService {
           break;
         }
       }
-      if (fastApproach) break;
+    }
+
+    // Automatic pre-collision steering: ONLY when CRITICAL or FAST_APPROACH is in walking path
+    // (CENTER lane or blocking >= 2 lanes). Keep distant/moderate WARNING obstacles silent.
+    let collisionSteering: CollisionSteeringDecision | null = null;
+    const blockedCount =
+      (leftBlocked ? 1 : 0) + (centerBlocked ? 1 : 0) + (rightBlocked ? 1 : 0);
+    const anyCritical =
+      lanes.LEFT.status === 'CRITICAL' ||
+      lanes.CENTER.status === 'CRITICAL' ||
+      lanes.RIGHT.status === 'CRITICAL';
+    const centerImminent =
+      lanes.CENTER.status === 'CRITICAL' ||
+      fastApproachObstacle?.lane === 'CENTER';
+    const multiLaneImminent =
+      blockedCount >= 2 && (anyCritical || fastApproachObstacle !== null);
+
+    if (centerImminent || multiLaneImminent) {
+      const primaryImminent =
+        fastApproachObstacle ??
+        highestObstacleByLane.CENTER ??
+        highestObstacleByLane.LEFT ??
+        highestObstacleByLane.RIGHT;
+      const primaryLabel = primaryImminent?.label ?? 'obstacle';
+      const localizedObj = translateObjectLabel(primaryLabel, language);
+
+      if (allBlocked) {
+        collisionSteering = {
+          direction: 'STOP',
+          message: t.stopBlocked,
+          label: primaryLabel,
+        };
+      } else if (
+        lanes.LEFT.clearanceScore > lanes.RIGHT.clearanceScore &&
+        lanes.LEFT.status !== 'CRITICAL'
+      ) {
+        collisionSteering = {
+          direction: 'LEFT',
+          message: formatTemplate(t.veryCloseAheadLeft, {
+            object: localizedObj,
+          }),
+          label: primaryLabel,
+        };
+      } else if (
+        lanes.RIGHT.clearanceScore > lanes.LEFT.clearanceScore &&
+        lanes.RIGHT.status !== 'CRITICAL'
+      ) {
+        collisionSteering = {
+          direction: 'RIGHT',
+          message: formatTemplate(t.veryCloseAheadRight, {
+            object: localizedObj,
+          }),
+          label: primaryLabel,
+        };
+      } else if (lanes.LEFT.status !== 'CRITICAL') {
+        collisionSteering = {
+          direction: 'LEFT',
+          message: formatTemplate(t.veryCloseAheadLeft, {
+            object: localizedObj,
+          }),
+          label: primaryLabel,
+        };
+      } else if (lanes.RIGHT.status !== 'CRITICAL') {
+        collisionSteering = {
+          direction: 'RIGHT',
+          message: formatTemplate(t.veryCloseAheadRight, {
+            object: localizedObj,
+          }),
+          label: primaryLabel,
+        };
+      } else {
+        collisionSteering = {
+          direction: 'STOP',
+          message: t.stopBlocked,
+          label: primaryLabel,
+        };
+      }
     }
 
     let targetMatch: DetectedTargetMatch | null = null;
@@ -583,6 +715,7 @@ class ObstacleService {
       isClear,
       fastApproach,
       alert: emittedAlert,
+      collisionSteering,
       targetMatch,
     };
   }

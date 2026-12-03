@@ -62,6 +62,8 @@ export interface FeatureTranslations {
   settings: {
     autoTorch: string;
     autoTorchSub: string;
+    collisionVoice: string;
+    collisionVoiceSub: string;
     emergencyPhone: string;
     emergencyPhonePlaceholder: string;
     emergencyPhoneHint: string;
@@ -92,6 +94,52 @@ export interface FeatureTranslations {
     verifyingOnline: string;
     consentDbBadge: string;
     defaultRelationship: string;
+  };
+  sightProfile: {
+    sectionTitle: string;
+    sectionSub: string;
+    modeToggle: string;
+    headerNoSpecsOn: string;
+    headerNoSpecsOff: string;
+    diopterLabel: string;
+    diopterDecreaseAria: string;
+    diopterIncreaseAria: string;
+    presets: {
+      mild: string;
+      moderate: string;
+      high: string;
+      reading: string;
+    };
+    polarityLabel: string;
+    themeStandard: string;
+    themeYellowBlack: string;
+    themeWhiteBlack: string;
+    previewTitle: string;
+    previewSample: string;
+    previewMetaTemplate: string;
+    zoomBadgeTemplate: string;
+    wideBadge: string;
+    modeOnAnnouncement: string;
+    modeOffAnnouncement: string;
+    touchConfirm: {
+      readThis: string;
+      describe: string;
+      radarOn: string;
+      radarOff: string;
+      voice: string;
+    };
+  };
+  sosAutomation: {
+    autoCall: string;
+    autoSms: string;
+    autoWhatsapp: string;
+    testPermissions: string;
+    permCall: string;
+    permSms: string;
+    permLocation: string;
+    granted: string;
+    needed: string;
+    dispatchedAnnouncement: string;
   };
 }
 
@@ -161,6 +209,8 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
     settings: {
       autoTorch: 'FLASHLIGHT / AUTO-TORCH',
       autoTorchSub: 'Lights dark scenes automatically',
+      collisionVoice: 'COLLISION VOICE ALERTS',
+      collisionVoiceSub: 'Spoken steering only when impact is imminent',
       emergencyPhone: 'Emergency Contact Phone',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'Used for voice SOS emergency SMS',
@@ -191,6 +241,53 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       verifyingOnline: 'Checking saved faces…',
       consentDbBadge: 'Consent granted • IndexedDB',
       defaultRelationship: 'Saved Contact',
+    },
+    sightProfile: {
+      sectionTitle: 'NO-SPECTACLES / SIGHT INDEX',
+      sectionSub: 'Adapts UI scale, sharpness & digital zoom to your diopter',
+      modeToggle: 'NO-SPECTACLES MODE',
+      headerNoSpecsOn: 'NO SPECS: ON',
+      headerNoSpecsOff: 'NO SPECS: OFF',
+      diopterLabel: 'Sight Index (Diopter)',
+      diopterDecreaseAria: 'Decrease diopter by 0.25',
+      diopterIncreaseAria: 'Increase diopter by 0.25',
+      presets: {
+        mild: 'Mild -1.50 D',
+        moderate: 'Mod -3.50 D',
+        high: 'High -6.00 D',
+        reading: 'Read +2.50 D',
+      },
+      polarityLabel: 'Contrast Polarity',
+      themeStandard: 'Gold / Black',
+      themeYellowBlack: 'Yellow / Black',
+      themeWhiteBlack: 'White / Black',
+      previewTitle: 'LIVE CALIBRATION PREVIEW',
+      previewSample: 'Sample text • ₹500 • EXP 12/2027',
+      previewMetaTemplate: 'UI {scale}× • Cam Zoom {zoom}× • Sharp {sharpen}',
+      zoomBadgeTemplate: 'Zoom {zoom}×',
+      wideBadge: '1× Wide',
+      modeOnAnnouncement: 'No spectacles mode enabled',
+      modeOffAnnouncement: 'No spectacles mode turned off',
+      touchConfirm: {
+        readThis: 'Reading text and currency',
+        describe: 'Describing surroundings',
+        radarOn: 'Obstacle radar on',
+        radarOff: 'Obstacle radar off',
+        voice: 'Voice assistant listening',
+      },
+    },
+    sosAutomation: {
+      autoCall: 'Direct Auto-Call',
+      autoSms: 'Background Auto-SMS',
+      autoWhatsapp: 'Auto-WhatsApp',
+      testPermissions: 'TEST SOS PERMISSIONS',
+      permCall: 'CALL_PHONE',
+      permSms: 'SEND_SMS',
+      permLocation: 'LOCATION',
+      granted: 'OK',
+      needed: 'CHECK',
+      dispatchedAnnouncement:
+        'Emergency SOS triggered with background SMS, WhatsApp, and direct call.',
     },
   },
 
@@ -259,6 +356,8 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
     settings: {
       autoTorch: 'फ़्लैशलाइट / ऑटो-टॉर्च',
       autoTorchSub: 'अंधेरे में अपने आप रोशनी चालू करें',
+      collisionVoice: 'टकराव वॉइस अलर्ट',
+      collisionVoiceSub: 'टक्कर से ठीक पहले ही रास्ता निर्देश बोलता है',
       emergencyPhone: 'आपातकालीन संपर्क फ़ोन नंबर',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'वॉइस SOS आपातकालीन SMS के लिए उपयोग होता है',
@@ -289,6 +388,53 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       verifyingOnline: 'सहेजे गए चेहरे जाँचे जा रहे हैं…',
       consentDbBadge: 'सहमति प्राप्त • IndexedDB',
       defaultRelationship: 'सहेजा गया संपर्क',
+    },
+    sightProfile: {
+      sectionTitle: 'बिना चश्मे का मोड / दृष्टि सूचकांक',
+      sectionSub: 'आपके नंबर (डायोप्टर) के अनुसार आकार, शार्पनेस और ज़ूम सेट करता है',
+      modeToggle: 'बिना चश्मे का मोड',
+      headerNoSpecsOn: 'चश्मा: ऑन',
+      headerNoSpecsOff: 'चश्मा: ऑफ',
+      diopterLabel: 'दृष्टि सूचकांक (डायोप्टर)',
+      diopterDecreaseAria: 'डायोप्टर 0.25 घटाएँ',
+      diopterIncreaseAria: 'डायोप्टर 0.25 बढ़ाएँ',
+      presets: {
+        mild: 'हल्का -1.50 D',
+        moderate: 'मध्यम -3.50 D',
+        high: 'उच्च -6.00 D',
+        reading: 'पढ़ाई +2.50 D',
+      },
+      polarityLabel: 'कॉन्ट्रास्ट थीम',
+      themeStandard: 'गोल्ड / ब्लैक',
+      themeYellowBlack: 'पीला / काला',
+      themeWhiteBlack: 'सफ़ेद / काला',
+      previewTitle: 'लाइव कैलिब्रेशन पूर्वावलोकन',
+      previewSample: 'नमूना पाठ • ₹500 • EXP 12/2027',
+      previewMetaTemplate: 'UI {scale}× • ज़ूम {zoom}× • शार्प {sharpen}',
+      zoomBadgeTemplate: 'ज़ूम {zoom}×',
+      wideBadge: '1× वाइड',
+      modeOnAnnouncement: 'बिना चश्मे का मोड चालू किया गया',
+      modeOffAnnouncement: 'बिना चश्मे का मोड बंद किया गया',
+      touchConfirm: {
+        readThis: 'लिखावट और नोट पढ़ रहे हैं',
+        describe: 'आस-पास का दृश्य बता रहे हैं',
+        radarOn: 'बाधा रडार चालू',
+        radarOff: 'बाधा रडार बंद',
+        voice: 'वॉइस असिस्टेंट सुन रहा है',
+      },
+    },
+    sosAutomation: {
+      autoCall: 'सीधी ऑटो-कॉल',
+      autoSms: 'बैकग्राउंड ऑटो-SMS',
+      autoWhatsapp: 'ऑटो-WhatsApp',
+      testPermissions: 'SOS अनुमति जाँचें',
+      permCall: 'कॉल',
+      permSms: 'SMS',
+      permLocation: 'लोकेशन',
+      granted: 'ठीक',
+      needed: 'जाँचें',
+      dispatchedAnnouncement:
+        'बैकग्राउंड SMS, WhatsApp और सीधी कॉल के साथ आपातकालीन SOS शुरू किया गया।',
     },
   },
 
@@ -357,6 +503,8 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
     settings: {
       autoTorch: 'ஃப்ளாஷ்லைட் / ஆட்டோ-டார்ச்',
       autoTorchSub: 'இருட்டில் தானாக ஒளியை இயக்கும்',
+      collisionVoice: 'மோதல் குரல் எச்சரிக்கை',
+      collisionVoiceSub: 'மோதல் அபாயம் நெருங்கும்போது மட்டுமே வழிகாட்டும்',
       emergencyPhone: 'அவசர தொடர்பு எண்',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'குரல் SOS அவசர SMSக்கு பயன்படும்',
@@ -387,6 +535,53 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       verifyingOnline: 'சேமித்த முகங்களைச் சரிபார்க்கிறது…',
       consentDbBadge: 'சம்மதம் பெற்றது • IndexedDB',
       defaultRelationship: 'சேமித்த நபர்',
+    },
+    sightProfile: {
+      sectionTitle: 'கண்ணாடி இல்லாத பயன்முறை / பார்வை எண்',
+      sectionSub: 'உங்கள் பார்வை அளவிற்கு ஏற்ப எழுத்து, தெளிவு & ஜூம் மாற்றும்',
+      modeToggle: 'கண்ணாடி இல்லாத பயன்முறை',
+      headerNoSpecsOn: 'கண்: ஆன்',
+      headerNoSpecsOff: 'கண்: ஆஃப்',
+      diopterLabel: 'பார்வை அளவு (Diopter)',
+      diopterDecreaseAria: 'Diopter 0.25 குறைக்கவும்',
+      diopterIncreaseAria: 'Diopter 0.25 அதிகரிக்கவும்',
+      presets: {
+        mild: 'குறைவு -1.50 D',
+        moderate: 'நடுத்தரம் -3.50 D',
+        high: 'அதிகம் -6.00 D',
+        reading: 'படிப்பு +2.50 D',
+      },
+      polarityLabel: 'மாறுபாடு வண்ணம்',
+      themeStandard: 'தங்கம் / கருப்பு',
+      themeYellowBlack: 'மஞ்சள் / கருப்பு',
+      themeWhiteBlack: 'வெள்ளை / கருப்பு',
+      previewTitle: 'நேரடி அளவீட்டு முன்னோட்டம்',
+      previewSample: 'மாதிரி உரை • ₹500 • EXP 12/2027',
+      previewMetaTemplate: 'UI {scale}× • ஜூம் {zoom}× • தெளிவு {sharpen}',
+      zoomBadgeTemplate: 'ஜூம் {zoom}×',
+      wideBadge: '1× அகலம்',
+      modeOnAnnouncement: 'கண்ணாடி இல்லாத பயன்முறை இயக்கப்பட்டது',
+      modeOffAnnouncement: 'கண்ணாடி இல்லாத பயன்முறை நிறுத்தப்பட்டது',
+      touchConfirm: {
+        readThis: 'எழுத்து மற்றும் பணத்தைப் படிக்கிறது',
+        describe: 'சுற்றுப்புறத்தை விவரிக்கிறது',
+        radarOn: 'தடை ரேடார் இயக்கம்',
+        radarOff: 'தடை ரேடார் நிறுத்தம்',
+        voice: 'குரல் உதவியாளர் கேட்கிறது',
+      },
+    },
+    sosAutomation: {
+      autoCall: 'நேரடி ஆட்டோ-கால்',
+      autoSms: 'பின்னணி ஆட்டோ-SMS',
+      autoWhatsapp: 'ஆட்டோ-WhatsApp',
+      testPermissions: 'SOS அனுமதிகள் சோதனை',
+      permCall: 'அழைப்பு',
+      permSms: 'SMS',
+      permLocation: 'இடம்',
+      granted: 'சரி',
+      needed: 'பார்க்க',
+      dispatchedAnnouncement:
+        'பின்னணி SMS, WhatsApp மற்றும் நேரடி அழைப்புடன் அவசர SOS அனுப்பப்பட்டது.',
     },
   },
 
@@ -455,6 +650,8 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
     settings: {
       autoTorch: 'ఫ్లాష్‌లైట్ / ఆటో-టార్చ్',
       autoTorchSub: 'చీకటిలో స్వయంగా లైట్ ఆన్ చేస్తుంది',
+      collisionVoice: 'ఢీకొనడం వాయిస్ హెచ్చరికలు',
+      collisionVoiceSub: 'ప్రమాదం చాలా దగ్గరగా ఉన్నప్పుడే దారి చెబుతుంది',
       emergencyPhone: 'అత్యవసర సంప్రదింపు ఫోన్ నంబర్',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'వాయిస్ SOS అత్యవసర SMS కోసం ఉపయోగించబడుతుంది',
@@ -485,6 +682,53 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       verifyingOnline: 'సేవ్ చేసిన ముఖాలను తనిఖీ చేస్తోంది…',
       consentDbBadge: 'అనుమతి ఉంది • IndexedDB',
       defaultRelationship: 'సేవ్ చేసిన పరిచయం',
+    },
+    sightProfile: {
+      sectionTitle: 'కళ్ళజోడు లేని మోడ్ / సైట్ ఇండెక్స్',
+      sectionSub: 'మీ డయోప్టర్ ప్రకారం ఫాంట్, స్పష్టత & జూమ్ మారుస్తుంది',
+      modeToggle: 'కళ్ళజోడు లేని మోడ్',
+      headerNoSpecsOn: 'కళ్ళ: ఆన్',
+      headerNoSpecsOff: 'కళ్ళ: ఆఫ్',
+      diopterLabel: 'సైట్ ఇండెక్స్ (డయోప్టర్)',
+      diopterDecreaseAria: 'డయోప్టర్ 0.25 తగ్గించండి',
+      diopterIncreaseAria: 'డయోప్టర్ 0.25 పెంచండి',
+      presets: {
+        mild: 'స్వల్పం -1.50 D',
+        moderate: 'మధ్యస్థం -3.50 D',
+        high: 'అధికం -6.00 D',
+        reading: 'చదువు +2.50 D',
+      },
+      polarityLabel: 'కాంట్రాస్ట్ థీమ్',
+      themeStandard: 'గోల్డ్ / బ్లాక్',
+      themeYellowBlack: 'పసుపు / నలుపు',
+      themeWhiteBlack: 'తెలుపు / నలుపు',
+      previewTitle: 'లైవ్ కాలిబ్రేషన్ ప్రివ్యూ',
+      previewSample: 'నమూనా టెక్స్ట్ • ₹500 • EXP 12/2027',
+      previewMetaTemplate: 'UI {scale}× • జూమ్ {zoom}× • షార్ప్ {sharpen}',
+      zoomBadgeTemplate: 'జూమ్ {zoom}×',
+      wideBadge: '1× వైడ్',
+      modeOnAnnouncement: 'కళ్ళజోడు లేని మోడ్ ఆన్ చేయబడింది',
+      modeOffAnnouncement: 'కళ్ళజోడు లేని మోడ్ ఆఫ్ చేయబడింది',
+      touchConfirm: {
+        readThis: 'టెక్స్ట్ మరియు కరెన్సీ చదువుతోంది',
+        describe: 'పరిసరాలు వివరిస్తోంది',
+        radarOn: 'అడ్డంకి రాడార్ ఆన్',
+        radarOff: 'అడ్డంకి రాడార్ ఆఫ్',
+        voice: 'వాయిస్ అసిస్టెంట్ వింటోంది',
+      },
+    },
+    sosAutomation: {
+      autoCall: 'నేరుగా ఆటో-కాల్',
+      autoSms: 'బ్యాక్‌గ్రౌండ్ ఆటో-SMS',
+      autoWhatsapp: 'ఆటో-WhatsApp',
+      testPermissions: 'SOS అనుమతులు పరీక్షించు',
+      permCall: 'కాల్',
+      permSms: 'SMS',
+      permLocation: 'స్థానం',
+      granted: 'సరే',
+      needed: 'తనిఖీ',
+      dispatchedAnnouncement:
+        'బ్యాక్‌గ్రౌండ్ SMS, WhatsApp మరియు నేరుగా కాల్‌తో అత్యవసర SOS ప్రారంభించబడింది.',
     },
   },
 
@@ -553,6 +797,8 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
     settings: {
       autoTorch: 'ಫ್ಲ್ಯಾಶ್‌ಲೈಟ್ / ಆಟೋ-ಟಾರ್ಚ್',
       autoTorchSub: 'ಕತ್ತಲೆಯಲ್ಲಿ ತಾನಾಗಿಯೇ ಬೆಳಕು ಆನ್ ಮಾಡುತ್ತದೆ',
+      collisionVoice: 'ಡಿಕ್ಕಿ ಧ್ವನಿ ಎಚ್ಚರಿಕೆಗಳು',
+      collisionVoiceSub: 'ಅಪಾಯ ತೀರಾ ಹತ್ತಿರವಾದಾಗ ಮಾತ್ರ ದಾರಿ ಸೂಚಿಸುತ್ತದೆ',
       emergencyPhone: 'ತುರ್ತು ಸಂಪರ್ಕ ಫೋನ್ ಸಂಖ್ಯೆ',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'ಧ್ವನಿ SOS ತುರ್ತು SMS ಗಾಗಿ ಬಳಸಲಾಗುತ್ತದೆ',
@@ -583,6 +829,53 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       verifyingOnline: 'ಉಳಿಸಿದ ಮುಖಗಳನ್ನು ಪರಿಶೀಲಿಸುತ್ತಿದೆ…',
       consentDbBadge: 'ಸಮ್ಮತಿ ನೀಡಲಾಗಿದೆ • IndexedDB',
       defaultRelationship: 'ಉಳಿಸಿದ ಸಂಪರ್ಕ',
+    },
+    sightProfile: {
+      sectionTitle: 'ಕನ್ನಡಕ ರಹಿತ ಮೋಡ್ / ದೃಷ್ಟಿ ಸೂಚ್ಯಂಕ',
+      sectionSub: 'ನಿಮ್ಮ ಡಯೋಪ್ಟರ್‌ಗೆ ಅನುಗುಣವಾಗಿ ಗಾತ್ರ, ತೀಕ್ಷ್ಣತೆ ಮತ್ತು ಜೂಮ್ ಬದಲಾಯಿಸುತ್ತದೆ',
+      modeToggle: 'ಕನ್ನಡಕ ರಹಿತ ಮೋಡ್',
+      headerNoSpecsOn: 'ಕನ್ನಡಕ: ಆನ್',
+      headerNoSpecsOff: 'ಕನ್ನಡಕ: ಆಫ್',
+      diopterLabel: 'ದೃಷ್ಟಿ ಸೂಚ್ಯಂಕ (ಡಯೋಪ್ಟರ್)',
+      diopterDecreaseAria: 'ಡಯೋಪ್ಟರ್ 0.25 ಕಡಿಮೆ ಮಾಡಿ',
+      diopterIncreaseAria: 'ಡಯೋಪ್ಟರ್ 0.25 ಹೆಚ್ಚಿಸಿ',
+      presets: {
+        mild: 'ಸೌಮ್ಯ -1.50 D',
+        moderate: 'ಮಧ್ಯಮ -3.50 D',
+        high: 'ಹೆಚ್ಚು -6.00 D',
+        reading: 'ಓದು +2.50 D',
+      },
+      polarityLabel: 'ಕಾಂಟ್ರಾಸ್ಟ್ ಥೀಮ್',
+      themeStandard: 'ಚಿನ್ನ / ಕಪ್ಪು',
+      themeYellowBlack: 'ಹಳದಿ / ಕಪ್ಪು',
+      themeWhiteBlack: 'ಬಿಳಿ / ಕಪ್ಪು',
+      previewTitle: 'ಲೈವ್ ಕ್ಯಾಲಿಬ್ರೇಶನ್ ಪೂರ್ವವೀಕ್ಷಣೆ',
+      previewSample: 'ಮಾದರಿ ಪಠ್ಯ • ₹500 • EXP 12/2027',
+      previewMetaTemplate: 'UI {scale}× • ಜೂಮ್ {zoom}× • ತೀಕ್ಷ್ಣ {sharpen}',
+      zoomBadgeTemplate: 'ಜೂಮ್ {zoom}×',
+      wideBadge: '1× ವೈಡ್',
+      modeOnAnnouncement: 'ಕನ್ನಡಕ ರಹಿತ ಮೋಡ್ ಆನ್ ಮಾಡಲಾಗಿದೆ',
+      modeOffAnnouncement: 'ಕನ್ನಡಕ ರಹಿತ ಮೋಡ್ ಆಫ್ ಮಾಡಲಾಗಿದೆ',
+      touchConfirm: {
+        readThis: 'ಪಠ್ಯ ಮತ್ತು ಹಣವನ್ನು ಓದುತ್ತಿದೆ',
+        describe: 'ಸುತ್ತಮುತ್ತಲನ್ನು ವಿವರಿಸುತ್ತಿದೆ',
+        radarOn: 'ಅಡೆತಡೆ ರೇಡಾರ್ ಆನ್',
+        radarOff: 'ಅಡೆತಡೆ ರೇಡಾರ್ ಆಫ್',
+        voice: 'ಧ್ವನಿ ಸಹಾಯಕ ಕೇಳುತ್ತಿದೆ',
+      },
+    },
+    sosAutomation: {
+      autoCall: 'ನೇರ ಆಟೋ-ಕರೆ',
+      autoSms: 'ಹಿನ್ನೆಲೆ ಆಟೋ-SMS',
+      autoWhatsapp: 'ಆಟೋ-WhatsApp',
+      testPermissions: 'SOS ಅನುಮತಿ ಪರಿಶೀಲಿಸಿ',
+      permCall: 'ಕರೆ',
+      permSms: 'SMS',
+      permLocation: 'ಸ್ಥಳ',
+      granted: 'ಸರಿ',
+      needed: 'ಪರಿಶೀಲಿಸಿ',
+      dispatchedAnnouncement:
+        'ಹಿನ್ನೆಲೆ SMS, WhatsApp ಮತ್ತು ನೇರ ಕರೆಯೊಂದಿಗೆ ತುರ್ತು SOS ಕಳುಹಿಸಲಾಗಿದೆ.',
     },
   },
 
@@ -651,6 +944,8 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
     settings: {
       autoTorch: 'ഫ്ലാഷ്‌ലൈറ്റ് / ഓട്ടോ-ടോർച്ച്',
       autoTorchSub: 'ഇരുട്ടിൽ സ്വയം ലൈറ്റ് ഓണാക്കുന്നു',
+      collisionVoice: 'കൂട്ടിയിടി ശബ്ദ മുന്നറിയിപ്പ്',
+      collisionVoiceSub: 'അപകടം തൊട്ടടുത്തുള്ളപ്പോൾ മാത്രം വഴി നിർദ്ദേശിക്കുന്നു',
       emergencyPhone: 'അടിയന്തര ഫോൺ നമ്പർ',
       emergencyPhonePlaceholder: '+91 9876543210',
       emergencyPhoneHint: 'വോയ്സ് SOS അടിയന്തര SMS-നായി ഉപയോഗിക്കുന്നു',
@@ -681,6 +976,53 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       verifyingOnline: 'സേവ് ചെയ്ത മുഖങ്ങൾ പരിശോധിക്കുന്നു…',
       consentDbBadge: 'സമ്മതം നൽകി • IndexedDB',
       defaultRelationship: 'സേവ് ചെയ്തയാൾ',
+    },
+    sightProfile: {
+      sectionTitle: 'കണ്ണടയില്ലാത്ത മോഡ് / കാഴ്ചാ സൂചിക',
+      sectionSub: 'നിങ്ങളുടെ ഡയോപ്റ്ററിന് അനുസരിച്ച് വലുപ്പവും സൂമും വ്യക്തതയും മാറ്റുന്നു',
+      modeToggle: 'കണ്ണടയില്ലാത്ത മോഡ്',
+      headerNoSpecsOn: 'കണ്ണട: ഓൺ',
+      headerNoSpecsOff: 'കണ്ണട: ഓഫ്',
+      diopterLabel: 'കാഴ്ചാ സൂചിക (ഡയോപ്റ്റർ)',
+      diopterDecreaseAria: 'ഡയോപ്റ്റർ 0.25 കുറയ്ക്കുക',
+      diopterIncreaseAria: 'ഡയോപ്റ്റർ 0.25 കൂട്ടുക',
+      presets: {
+        mild: 'ലഘു -1.50 D',
+        moderate: 'മിതം -3.50 D',
+        high: 'ഉയർന്നത് -6.00 D',
+        reading: 'വായന +2.50 D',
+      },
+      polarityLabel: 'കോൺട്രാസ്റ്റ് തീം',
+      themeStandard: 'സ്വർണ്ണം / കറുപ്പ്',
+      themeYellowBlack: 'മഞ്ഞ / കറുപ്പ്',
+      themeWhiteBlack: 'വെള്ള / കറുപ്പ്',
+      previewTitle: 'ലൈവ് കാലിബ്രേഷൻ പ്രിവ്യൂ',
+      previewSample: 'മാതൃകാ എഴുത്ത് • ₹500 • EXP 12/2027',
+      previewMetaTemplate: 'UI {scale}× • സൂം {zoom}× • ഷാർപ് {sharpen}',
+      zoomBadgeTemplate: 'സൂം {zoom}×',
+      wideBadge: '1× വൈഡ്',
+      modeOnAnnouncement: 'കണ്ണടയില്ലാത്ത മോഡ് ഓണാക്കി',
+      modeOffAnnouncement: 'കണ്ണടയില്ലാത്ത മോഡ് ഓഫാക്കി',
+      touchConfirm: {
+        readThis: 'എഴുത്തും പണവും വായിക്കുന്നു',
+        describe: 'ചുറ്റുപാടുകൾ വിവരിക്കുന്നു',
+        radarOn: 'തടസ്സ റഡാർ ഓൺ',
+        radarOff: 'തടസ്സ റഡാർ ഓഫ്',
+        voice: 'വോയ്സ് അസിസ്റ്റന്റ് കേൾക്കുന്നു',
+      },
+    },
+    sosAutomation: {
+      autoCall: 'നേരിട്ടുള്ള ഓട്ടോ-കോൾ',
+      autoSms: 'പശ്ചാത്തല ഓട്ടോ-SMS',
+      autoWhatsapp: 'ഓട്ടോ-WhatsApp',
+      testPermissions: 'SOS അനുമതികൾ പരിശോധിക്കുക',
+      permCall: 'കോൾ',
+      permSms: 'SMS',
+      permLocation: 'സ്ഥാനം',
+      granted: 'ശരി',
+      needed: 'പരിശോധിക്കുക',
+      dispatchedAnnouncement:
+        'പശ്ചാത്തല SMS, WhatsApp, നേരിട്ടുള്ള കോൾ എന്നിവയുമായി അടിയന്തര SOS ആരംഭിച്ചു.',
     },
   },
 };

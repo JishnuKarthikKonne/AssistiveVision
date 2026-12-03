@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { STORAGE_KEYS } from '../config/appConfig';
 
 export interface GpsCoordinates {
@@ -5,6 +6,43 @@ export interface GpsCoordinates {
   longitude: number;
   accuracy?: number;
 }
+
+export interface SosPreferences {
+  autoCall: boolean;
+  autoSms: boolean;
+  autoWhatsapp: boolean;
+}
+
+export interface SosDispatchResult {
+  smsSent: boolean;
+  callPlaced: boolean;
+  whatsappLaunched: boolean;
+  message: string;
+}
+
+export interface SosPermissionStatus {
+  callPhone: boolean;
+  sendSms: boolean;
+  location: boolean;
+}
+
+interface EmergencyBridgePlugin {
+  executeEmergencySos(options: {
+    phone: string;
+    message: string;
+    autoCall: boolean;
+    autoSms: boolean;
+    autoWhatsapp: boolean;
+  }): Promise<{
+    smsSent: boolean;
+    callPlaced: boolean;
+    whatsappLaunched: boolean;
+  }>;
+  getPermissionStatus(): Promise<SosPermissionStatus>;
+  requestSosPermissions(): Promise<SosPermissionStatus>;
+}
+
+const EmergencyBridge = registerPlugin<EmergencyBridgePlugin>('EmergencyBridge');
 
 export function getEmergencyPhone(): string {
   try {
@@ -28,7 +66,38 @@ export function saveEmergencyPhone(phone: string): string {
   return cleaned;
 }
 
-export function getCurrentLocation(): Promise<GpsCoordinates> {
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val === 'true';
+  } catch {
+    return fallback;
+  }
+}
+
+export function getSosPreferences(): SosPreferences {
+  return {
+    autoCall: readBoolPref(STORAGE_KEYS.sosAutoCall, true),
+    autoSms: readBoolPref(STORAGE_KEYS.sosAutoSms, true),
+    autoWhatsapp: readBoolPref(STORAGE_KEYS.sosAutoWhatsapp, true),
+  };
+}
+
+export function saveSosPreferences(prefs: SosPreferences): SosPreferences {
+  try {
+    localStorage.setItem(STORAGE_KEYS.sosAutoCall, String(prefs.autoCall));
+    localStorage.setItem(STORAGE_KEYS.sosAutoSms, String(prefs.autoSms));
+    localStorage.setItem(
+      STORAGE_KEYS.sosAutoWhatsapp,
+      String(prefs.autoWhatsapp),
+    );
+  } catch {
+    // Ignore storage errors.
+  }
+  return prefs;
+}
+
+function requestPosition(options: PositionOptions): Promise<GpsCoordinates> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       reject(new Error('Geolocation API is not supported on this device.'));
@@ -46,43 +115,141 @@ export function getCurrentLocation(): Promise<GpsCoordinates> {
       (err) => {
         reject(new Error(err.message || 'Unable to determine GPS location.'));
       },
-      {
-        enableHighAccuracy: true,
-        timeout: 8000,
-        maximumAge: 5000,
-      },
+      options,
     );
   });
 }
 
-export function buildEmergencyMessage(coords: GpsCoordinates): string {
+export async function getCurrentLocation(): Promise<GpsCoordinates> {
+  try {
+    return await requestPosition({
+      enableHighAccuracy: true,
+      timeout: 5000,
+      maximumAge: 10000,
+    });
+  } catch {
+    // Fast last-known / coarse network fallback so SOS never stalls indoors.
+    return requestPosition({
+      enableHighAccuracy: false,
+      timeout: 3000,
+      maximumAge: 60000,
+    });
+  }
+}
+
+export async function getCurrentLocationFast(): Promise<GpsCoordinates | null> {
+  try {
+    return await getCurrentLocation();
+  } catch {
+    return null;
+  }
+}
+
+export function buildEmergencyMessage(coords: GpsCoordinates | null): string {
+  if (!coords) {
+    return 'EMERGENCY: I need assistance immediately. Live GPS coordinates unavailable.';
+  }
   const lat = coords.latitude.toFixed(6);
   const lng = coords.longitude.toFixed(6);
   return `EMERGENCY: I need assistance. My live location: https://maps.google.com/?q=${lat},${lng}`;
 }
 
-export function openEmergencyDispatch(
-  phone: string,
-  coords: GpsCoordinates,
-): { channel: 'sms' | 'whatsapp'; url: string; message: string } {
-  const message = buildEmergencyMessage(coords);
-  const encodedBody = encodeURIComponent(message);
-  const sanitizedPhone = phone.replace(/[^\d+]/g, '');
+export async function getSosPermissionStatus(): Promise<SosPermissionStatus> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      return await EmergencyBridge.getPermissionStatus();
+    } catch {
+      return { callPhone: false, sendSms: false, location: false };
+    }
+  }
 
-  const url = sanitizedPhone
-    ? `sms:${sanitizedPhone}?body=${encodedBody}`
-    : `https://wa.me/?text=${encodedBody}`;
-  const channel = sanitizedPhone ? 'sms' : 'whatsapp';
+  let locationGranted = false;
+  if (
+    typeof navigator !== 'undefined' &&
+    'permissions' in navigator &&
+    typeof navigator.permissions.query === 'function'
+  ) {
+    try {
+      const status = await navigator.permissions.query({
+        name: 'geolocation' as PermissionName,
+      });
+      locationGranted = status.state === 'granted';
+    } catch {
+      locationGranted = false;
+    }
+  }
+  return {
+    callPhone: false,
+    sendSms: false,
+    location: locationGranted,
+  };
+}
+
+export async function requestSosPermissions(): Promise<SosPermissionStatus> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      return await EmergencyBridge.requestSosPermissions();
+    } catch {
+      return getSosPermissionStatus();
+    }
+  }
+  await getCurrentLocationFast();
+  return getSosPermissionStatus();
+}
+
+export async function executeEmergencySosDispatch(
+  phone: string,
+  coords: GpsCoordinates | null,
+  prefs: SosPreferences = getSosPreferences(),
+): Promise<SosDispatchResult> {
+  const message = buildEmergencyMessage(coords);
+  const sanitizedPhone = phone.replace(/[^\d+]/g, '').trim();
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const nativeResult = await EmergencyBridge.executeEmergencySos({
+        phone: sanitizedPhone,
+        message,
+        autoCall: prefs.autoCall,
+        autoSms: prefs.autoSms,
+        autoWhatsapp: prefs.autoWhatsapp,
+      });
+      return {
+        ...nativeResult,
+        message,
+      };
+    } catch {
+      // Fall through to web deep links if native plugin throws.
+    }
+  }
+
+  const encodedBody = encodeURIComponent(message);
+  let smsSent = false;
+  let whatsappLaunched = false;
+  let callPlaced = false;
 
   try {
-    if (channel === 'sms') {
-      window.location.href = url;
-    } else {
-      window.open(url, '_blank', 'noopener,noreferrer');
+    if (prefs.autoWhatsapp) {
+      const digitsOnly = sanitizedPhone.replace(/[^\d]/g, '');
+      const waPhone =
+        digitsOnly.length === 10 ? `91${digitsOnly}` : digitsOnly;
+      const waUrl = waPhone
+        ? `https://api.whatsapp.com/send?phone=${waPhone}&text=${encodedBody}`
+        : `https://wa.me/?text=${encodedBody}`;
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      whatsappLaunched = true;
+    }
+
+    if (prefs.autoSms && sanitizedPhone) {
+      window.location.href = `sms:${sanitizedPhone}?body=${encodedBody}`;
+      smsSent = true;
+    } else if (prefs.autoCall && sanitizedPhone) {
+      window.location.href = `tel:${sanitizedPhone}`;
+      callPlaced = true;
     }
   } catch {
     // Ignore navigation errors in headless/sandboxed runtimes.
   }
 
-  return { channel, url, message };
+  return { smsSent, callPlaced, whatsappLaunched, message };
 }

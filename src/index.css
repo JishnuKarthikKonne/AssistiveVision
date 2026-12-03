@@ -51,4 +51,54 @@
     outline: 4px solid #ffd60a;
     outline-offset: 2px;
   }
+
+  /* Optical calibration adaptation for No-Spectacles Mode with strict clamp bounds */
+  [data-no-spectacles='true'] {
+    letter-spacing: var(--sight-letter-spacing, 0.02em);
+  }
+
+  [data-no-spectacles='true'] .sight-sharpen {
+    filter: var(--sight-filter, none);
+  }
+
+  [data-no-spectacles='true'] .sight-text-heading {
+    font-size: clamp(1.05rem, calc(1.2rem * var(--sight-scale, 1)), 1.85rem);
+    line-height: 1.15;
+  }
+
+  [data-no-spectacles='true'] .sight-text-sub {
+    font-size: clamp(0.75rem, calc(0.84rem * var(--sight-scale, 1)), 1.05rem);
+    line-height: 1.15;
+  }
+
+  [data-no-spectacles='true'] .sight-text-pill {
+    font-size: clamp(0.68rem, calc(0.76rem * var(--sight-scale, 1)), 0.92rem);
+    line-height: 1.1;
+  }
+
+  [data-contrast-theme='YELLOW_BLACK'] .sight-surface {
+    background-color: #000000 !important;
+    border-color: #ffe600 !important;
+    color: #ffe600 !important;
+  }
+
+  [data-contrast-theme='YELLOW_BLACK'] .sight-accent {
+    color: #ffe600 !important;
+  }
+
+  [data-contrast-theme='WHITE_BLACK'] .sight-surface {
+    background-color: #000000 !important;
+    border-color: #ffffff !important;
+    color: #ffffff !important;
+  }
+
+  [data-contrast-theme='WHITE_BLACK'] .sight-accent {
+    color: #ffffff !important;
+  }
+
+  [data-contrast-theme='WHITE_BLACK'] .sight-voice-bar {
+    background-color: #ffffff !important;
+    border-color: #ffffff !important;
+    color: #000000 !important;
+  }
 }

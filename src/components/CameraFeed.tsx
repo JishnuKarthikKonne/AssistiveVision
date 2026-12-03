@@ -19,6 +19,7 @@ import {
   type DetectedObstacle,
   type Lane,
   type LaneSummary,
+  type SteeringDirection,
 } from '../services/obstacleService';
 import { soundService } from '../services/soundService';
 import { HAPTIC_PATTERNS, speechService } from '../services/speechService';
@@ -56,8 +57,13 @@ interface CameraFeedProps {
   radarActive: boolean;
   isScanning?: boolean;
   autoTorchEnabled?: boolean;
+  noSpectaclesMode?: boolean;
+  digitalZoom?: number;
+  edgeSharpenStrength?: number;
+  wideViewOverride?: boolean;
   findTarget?: string | null;
   matchedTargetId?: string | null;
+  steeringDirection?: SteeringDirection | null;
   language: LanguageCode;
   obstacles: DetectedObstacle[];
   lanes: Record<Lane, LaneSummary>;
@@ -194,8 +200,13 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       radarActive,
       isScanning = false,
       autoTorchEnabled = true,
+      noSpectaclesMode = false,
+      digitalZoom = 1.0,
+      edgeSharpenStrength = 0,
+      wideViewOverride = false,
       findTarget = null,
       matchedTargetId = null,
+      steeringDirection = null,
       language,
       obstacles,
       lanes,
@@ -204,6 +215,11 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
     },
     ref,
   ) {
+    const hardwareZoomAppliedRef = useRef<boolean>(false);
+    const [hardwareZoomActive, setHardwareZoomActive] = useState(false);
+    const effectiveZoom =
+      noSpectaclesMode && !wideViewOverride ? Math.max(1, digitalZoom) : 1.0;
+    const effectiveZoomRef = useRef<number>(effectiveZoom);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -232,6 +248,53 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
     useEffect(() => {
       autoTorchRef.current = autoTorchEnabled;
     }, [autoTorchEnabled]);
+
+    useEffect(() => {
+      effectiveZoomRef.current = effectiveZoom;
+      if (cameraStatus !== 'READY' || !activeStreamRef.current) {
+        hardwareZoomAppliedRef.current = false;
+        setHardwareZoomActive(false);
+        return;
+      }
+
+      const track = activeStreamRef.current.getVideoTracks()[0];
+      if (
+        !track ||
+        typeof track.getCapabilities !== 'function' ||
+        typeof track.applyConstraints !== 'function'
+      ) {
+        hardwareZoomAppliedRef.current = false;
+        setHardwareZoomActive(false);
+        return;
+      }
+
+      try {
+        const caps = track.getCapabilities() as MediaTrackCapabilities & {
+          zoom?: { min?: number; max?: number };
+        };
+        if (caps?.zoom && typeof caps.zoom.max === 'number') {
+          const minZ = typeof caps.zoom.min === 'number' ? caps.zoom.min : 1;
+          const targetZ = Math.max(minZ, Math.min(caps.zoom.max, effectiveZoom));
+          void track
+            .applyConstraints({
+              advanced: [{ zoom: targetZ } as MediaTrackConstraintSet],
+            })
+            .then(() => {
+              hardwareZoomAppliedRef.current = true;
+              setHardwareZoomActive(true);
+            })
+            .catch(() => {
+              hardwareZoomAppliedRef.current = false;
+              setHardwareZoomActive(false);
+            });
+          return;
+        }
+      } catch {
+        // Fallback to smooth CSS scale zoom below.
+      }
+      hardwareZoomAppliedRef.current = false;
+      setHardwareZoomActive(false);
+    }, [cameraStatus, effectiveZoom]);
 
     const applyTorchState = useCallback(
       async (enabled: boolean) => {
@@ -687,7 +750,29 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           const ctx = offscreen.getContext('2d');
           if (!ctx) return null;
 
-          ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+          const zoom =
+            !hardwareZoomAppliedRef.current && effectiveZoomRef.current > 1
+              ? effectiveZoomRef.current
+              : 1;
+          if (zoom > 1) {
+            const cropW = video.videoWidth / zoom;
+            const cropH = video.videoHeight / zoom;
+            const sx = (video.videoWidth - cropW) / 2;
+            const sy = (video.videoHeight - cropH) / 2;
+            ctx.drawImage(
+              video,
+              sx,
+              sy,
+              cropW,
+              cropH,
+              0,
+              0,
+              targetWidth,
+              targetHeight,
+            );
+          } else {
+            ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+          }
           const dataUrl = offscreen.toDataURL(
             'image/jpeg',
             RADAR_CONFIG.captureJpegQuality,
@@ -965,6 +1050,45 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         }
       }
 
+      // Draw lane clearance score bars (0 to 1) and active collision steering cue.
+      for (const { lane, x, w } of laneBounds) {
+        const clearance = Math.max(0, Math.min(1, lanes[lane].clearanceScore));
+        const barW = Math.max(12, w - 16);
+        const barX = x + 8;
+        const barY = ch - 10;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.fillRect(barX, barY, barW, 4);
+        ctx.fillStyle =
+          clearance < 0.3 ? '#FF3B30' : clearance < 0.65 ? '#FFD60A' : '#30D158';
+        ctx.fillRect(barX, barY, barW * clearance, 4);
+      }
+
+      if (steeringDirection) {
+        const cx = cw / 2;
+        const cy = ch * 0.48;
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.strokeStyle = steeringDirection === 'STOP' ? '#FF3B30' : '#FFD60A';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = steeringDirection === 'STOP' ? '#FF3B30' : '#FFD60A';
+        ctx.font = '900 28px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const glyph =
+          steeringDirection === 'LEFT'
+            ? '←'
+            : steeringDirection === 'RIGHT'
+              ? '→'
+              : '■';
+        ctx.fillText(glyph, cx, cy + 1);
+        ctx.restore();
+      }
+
       ctx.restore();
     }, [
       containerSize,
@@ -974,9 +1098,16 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       matchedTargetId,
       obstacles,
       radarActive,
+      steeringDirection,
     ]);
 
     const t = getTranslations(language);
+    const cssScaleZoom =
+      !hardwareZoomActive && effectiveZoom > 1 ? effectiveZoom : 1;
+    const videoFilterStyle =
+      noSpectaclesMode && edgeSharpenStrength > 0
+        ? `url(#av-sight-sharpen) contrast(${(1 + edgeSharpenStrength * 0.14).toFixed(2)})`
+        : undefined;
 
     return (
       <div
@@ -989,7 +1120,13 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           playsInline
           muted
           aria-label="Live camera preview"
-          className={`h-full w-full object-cover transition-opacity duration-200 ${
+          style={{
+            transform:
+              cssScaleZoom > 1 ? `scale(${cssScaleZoom})` : undefined,
+            transformOrigin: 'center center',
+            filter: videoFilterStyle,
+          }}
+          className={`h-full w-full object-cover transition-[opacity,transform] duration-200 ${
             cameraStatus === 'READY' ? 'opacity-100' : 'opacity-0'
           }`}
         />

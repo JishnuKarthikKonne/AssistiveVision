@@ -4,13 +4,17 @@ import {
   Check,
   Copy,
   Crosshair,
+  Eye,
   Flashlight,
   Gauge,
   Headphones,
   History,
   ImagePlus,
+  Minus,
   Phone,
   Play,
+  Plus,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Users,
@@ -25,25 +29,48 @@ import {
 } from '../config/appConfig';
 import { getFeatureTranslations } from '../i18n/featureTranslations';
 import { formatTemplate, getTranslations } from '../i18n/translations';
+import {
+  getSosPermissionStatus,
+  requestSosPermissions,
+  type SosPermissionStatus,
+  type SosPreferences,
+} from '../services/emergencyService';
 import type { ScanHistoryEntry } from '../services/scanHistoryService';
+import {
+  clampDiopter,
+  computeOpticalCalibration,
+  formatDiopter,
+  SIGHT_DIOPTER_MAX,
+  SIGHT_DIOPTER_MIN,
+  SIGHT_DIOPTER_PRESETS,
+  SIGHT_DIOPTER_STEP,
+  type ContrastTheme,
+  type SightProfile,
+} from '../services/visionProfileService';
 
 interface SettingsModalProps {
   language: LanguageCode;
   cameraLabel: string;
   autoTorchEnabled: boolean;
+  collisionVoiceEnabled: boolean;
   sonarEnabled: boolean;
   wearableEnabled: boolean;
   savedContactsCount: number;
   emergencyPhone: string;
+  sosPrefs: SosPreferences;
   speechRate: number;
+  sightProfile: SightProfile;
   activeFindTarget: string | null;
   scanHistory: ScanHistoryEntry[];
   onSwitchCamera: () => void;
   onToggleAutoTorch: () => void;
+  onToggleCollisionVoice: () => void;
   onToggleSonar: () => void;
   onToggleWearable: () => void;
   onEmergencyPhoneChange: (phone: string) => void;
+  onSosPrefsChange: (prefs: SosPreferences) => void;
   onSpeechRateChange: (rate: number) => void;
+  onSightProfileChange: (next: SightProfile) => void;
   onStartFindObject: (target: string) => void;
   onStopFindObject: () => void;
   onInspectGalleryImage: (dataUrl: string) => void;
@@ -93,19 +120,25 @@ export function SettingsModal({
   language,
   cameraLabel,
   autoTorchEnabled,
+  collisionVoiceEnabled,
   sonarEnabled,
   wearableEnabled,
   savedContactsCount,
   emergencyPhone,
+  sosPrefs,
   speechRate,
+  sightProfile,
   activeFindTarget,
   scanHistory,
   onSwitchCamera,
   onToggleAutoTorch,
+  onToggleCollisionVoice,
   onToggleSonar,
   onToggleWearable,
   onEmergencyPhoneChange,
+  onSosPrefsChange,
   onSpeechRateChange,
+  onSightProfileChange,
   onStartFindObject,
   onStopFindObject,
   onInspectGalleryImage,
@@ -119,11 +152,29 @@ export function SettingsModal({
   const ft = getFeatureTranslations(language);
   const f = ft.settings;
   const fo = ft.findObject;
+  const sp = ft.sightProfile;
+  const sa = ft.sosAutomation;
+  const calibration = computeOpticalCalibration({
+    ...sightProfile,
+    noSpectaclesMode: true,
+  });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [phoneDraft, setPhoneDraft] = useState(emergencyPhone);
   const [findQuery, setFindQuery] = useState(activeFindTarget ?? '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [permStatus, setPermStatus] = useState<SosPermissionStatus | null>(
+    null,
+  );
+
+  useEffect(() => {
+    void getSosPermissionStatus().then(setPermStatus);
+  }, []);
+
+  const handleTestSosPermissions = async () => {
+    const next = await requestSosPermissions();
+    setPermStatus(next);
+  };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -216,6 +267,225 @@ export function SettingsModal({
         />
 
         <div className="mt-3 flex flex-1 flex-col gap-2.5 overflow-x-hidden overflow-y-auto pr-1">
+          {/* No-Spectacles / Sight Index Profile */}
+          <section
+            aria-label={sp.sectionTitle}
+            className="shrink-0 rounded-xl border-2 border-[#FFD60A] bg-neutral-950 p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Eye
+                  className="h-5 w-5 shrink-0 text-[#FFD60A]"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+              <h3 className="text-sm font-black leading-tight text-[#FFD60A] sm:text-base">
+                    {sp.sectionTitle}
+                  </h3>
+                  <p className="text-xs font-semibold text-neutral-300">
+                    {sp.sectionSub}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onSightProfileChange({
+                  ...sightProfile,
+                  noSpectaclesMode: !sightProfile.noSpectaclesMode,
+                })
+              }
+              aria-pressed={sightProfile.noSpectaclesMode}
+              aria-label={`${sp.modeToggle} ${sightProfile.noSpectaclesMode ? t.on : t.off}`}
+              className={`mt-2.5 flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border-2 px-3 py-2 text-left active:scale-[0.98] ${
+                sightProfile.noSpectaclesMode
+                  ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                  : 'border-white bg-black text-white'
+              }`}
+            >
+              <span className="text-sm font-black sm:text-base">
+                {sp.modeToggle}
+              </span>
+              <span
+                className={`shrink-0 rounded-lg border-2 px-2.5 py-0.5 text-xs font-black ${
+                  sightProfile.noSpectaclesMode
+                    ? 'border-black bg-black text-[#FFD60A]'
+                    : 'border-white bg-black text-white'
+                }`}
+              >
+                {sightProfile.noSpectaclesMode ? t.on : t.off}
+              </span>
+            </button>
+
+            <div className="mt-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-white sm:text-sm">
+                <label htmlFor="sight-diopter-slider">{sp.diopterLabel}</label>
+                <span className="rounded-lg border border-[#FFD60A] bg-black px-2 py-0.5 font-black text-[#FFD60A]">
+                  {formatDiopter(sightProfile.diopter)}
+                </span>
+              </div>
+
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSightProfileChange({
+                      ...sightProfile,
+                      diopter: clampDiopter(
+                        sightProfile.diopter - SIGHT_DIOPTER_STEP,
+                      ),
+                    })
+                  }
+                  aria-label={sp.diopterDecreaseAria}
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border-2 border-white bg-black text-white active:scale-95"
+                >
+                  <Minus className="h-5 w-5" aria-hidden="true" />
+                </button>
+                <input
+                  id="sight-diopter-slider"
+                  type="range"
+                  min={SIGHT_DIOPTER_MIN}
+                  max={SIGHT_DIOPTER_MAX}
+                  step={SIGHT_DIOPTER_STEP}
+                  value={sightProfile.diopter}
+                  onChange={(e) =>
+                    onSightProfileChange({
+                      ...sightProfile,
+                      diopter: clampDiopter(Number.parseFloat(e.target.value)),
+                    })
+                  }
+                  aria-label={sp.diopterLabel}
+                  className="h-3 min-w-0 flex-1 accent-[#FFD60A]"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSightProfileChange({
+                      ...sightProfile,
+                      diopter: clampDiopter(
+                        sightProfile.diopter + SIGHT_DIOPTER_STEP,
+                      ),
+                    })
+                  }
+                  aria-label={sp.diopterIncreaseAria}
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border-2 border-white bg-black text-white active:scale-95"
+                >
+                  <Plus className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {SIGHT_DIOPTER_PRESETS.map((preset) => {
+                  const selected =
+                    Math.abs(sightProfile.diopter - preset.diopter) < 0.01;
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        onSightProfileChange({
+                          ...sightProfile,
+                          noSpectaclesMode: true,
+                          diopter: preset.diopter,
+                        })
+                      }
+                      className={`min-h-10 truncate rounded-lg border-2 px-2 py-1 text-xs font-black active:scale-95 ${
+                        selected
+                          ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                          : 'border-white/70 bg-black text-white'
+                      }`}
+                    >
+                      {sp.presets[preset.key]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-2.5">
+              <p className="text-xs font-extrabold text-white sm:text-sm">
+                {sp.polarityLabel}
+              </p>
+              <div
+                className="mt-1.5 grid grid-cols-3 gap-1.5"
+                role="group"
+                aria-label={sp.polarityLabel}
+              >
+                {(
+                  [
+                    { id: 'STANDARD_AAA', label: sp.themeStandard },
+                    { id: 'YELLOW_BLACK', label: sp.themeYellowBlack },
+                    { id: 'WHITE_BLACK', label: sp.themeWhiteBlack },
+                  ] as Array<{ id: ContrastTheme; label: string }>
+                ).map((theme) => {
+                  const active = sightProfile.contrastTheme === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        onSightProfileChange({
+                          ...sightProfile,
+                          contrastTheme: theme.id,
+                        })
+                      }
+                      className={`min-h-11 rounded-lg border-2 px-1.5 py-1 text-[11px] font-black leading-tight active:scale-95 sm:text-xs ${
+                        active
+                          ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                          : 'border-white/70 bg-black text-white'
+                      }`}
+                    >
+                      {theme.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live Visual Calibration Preview Card */}
+            <div
+              className={`mt-2.5 rounded-xl border-2 bg-black p-2.5 ${
+                sightProfile.contrastTheme === 'WHITE_BLACK'
+                  ? 'border-white text-white'
+                  : sightProfile.contrastTheme === 'YELLOW_BLACK'
+                    ? 'border-[#FFE600] text-[#FFE600]'
+                    : 'border-[#FFD60A] text-white'
+              }`}
+            >
+              <p className="text-[10px] font-black tracking-wider opacity-80">
+                {sp.previewTitle}
+              </p>
+              <p
+                style={{
+                  fontSize: `${Math.round(14 * calibration.uiScaleFactor)}px`,
+                  letterSpacing: `${calibration.letterSpacingEm}em`,
+                  filter:
+                    calibration.edgeSharpenStrength > 0
+                      ? `url(#av-sight-sharpen) contrast(${(1 + calibration.edgeSharpenStrength * 0.14).toFixed(2)})`
+                      : undefined,
+                }}
+                className={`mt-1 truncate font-black leading-tight ${
+                  sightProfile.contrastTheme === 'YELLOW_BLACK'
+                    ? 'text-[#FFE600]'
+                    : 'text-white'
+                }`}
+              >
+                {sp.previewSample}
+              </p>
+              <p className="mt-1 text-[11px] font-bold text-[#30D158]">
+                {formatTemplate(sp.previewMetaTemplate, {
+                  scale: calibration.uiScaleFactor.toFixed(2),
+                  zoom: calibration.cameraDigitalZoom.toFixed(1),
+                  sharpen: calibration.edgeSharpenStrength.toFixed(1),
+                })}
+              </p>
+            </div>
+          </section>
+
           {/* Gallery / WhatsApp Image Inspector */}
           <button
             type="button"
@@ -420,6 +690,43 @@ export function SettingsModal({
 
           <button
             type="button"
+            onClick={onToggleCollisionVoice}
+            aria-pressed={collisionVoiceEnabled}
+            aria-label={`${f.collisionVoice} ${collisionVoiceEnabled ? t.on : t.off}`}
+            className={`flex min-h-15 shrink-0 w-full items-center justify-between gap-3 rounded-xl border-2 px-3.5 py-2.5 text-left active:scale-[0.98] ${
+              collisionVoiceEnabled
+                ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                : 'border-white bg-neutral-950 text-white'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              {collisionVoiceEnabled ? (
+                <Volume2 className="h-6 w-6 shrink-0" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-6 w-6 shrink-0" aria-hidden="true" />
+              )}
+              <div className="min-w-0">
+                <p className="text-base font-black leading-tight sm:text-lg">
+                  {f.collisionVoice}
+                </p>
+                <p className="text-xs font-semibold leading-tight sm:text-sm">
+                  {f.collisionVoiceSub}
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-lg border-2 px-2.5 py-1 text-xs font-black sm:text-sm ${
+                collisionVoiceEnabled
+                  ? 'border-black bg-black text-[#FFD60A]'
+                  : 'border-white bg-black text-white'
+              }`}
+            >
+              {collisionVoiceEnabled ? t.on : t.off}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleSonar}
             aria-pressed={sonarEnabled}
             aria-label={`${t.stereoSonar} ${sonarEnabled ? t.on : t.off}`}
@@ -535,6 +842,89 @@ export function SettingsModal({
             <p className="mt-1 text-xs font-semibold text-neutral-300">
               {f.emergencyPhoneHint}
             </p>
+
+            <div className="mt-2.5 flex flex-col gap-1.5">
+              {(
+                [
+                  {
+                    key: 'autoCall' as const,
+                    label: sa.autoCall,
+                    value: sosPrefs.autoCall,
+                  },
+                  {
+                    key: 'autoSms' as const,
+                    label: sa.autoSms,
+                    value: sosPrefs.autoSms,
+                  },
+                  {
+                    key: 'autoWhatsapp' as const,
+                    label: sa.autoWhatsapp,
+                    value: sosPrefs.autoWhatsapp,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-pressed={item.value}
+                  onClick={() =>
+                    onSosPrefsChange({
+                      ...sosPrefs,
+                      [item.key]: !item.value,
+                    })
+                  }
+                  className={`flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-black active:scale-[0.98] sm:text-sm ${
+                    item.value
+                      ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                      : 'border-white/70 bg-black text-white'
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                  <span
+                    className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-black ${
+                      item.value
+                        ? 'border-black bg-black text-[#FFD60A]'
+                        : 'border-white bg-black text-white'
+                    }`}
+                  >
+                    {item.value ? t.on : t.off}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-2.5 rounded-lg border border-white/40 bg-black p-2">
+              <button
+                type="button"
+                onClick={() => void handleTestSosPermissions()}
+                className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF] bg-neutral-950 px-2.5 py-1 text-xs font-black text-[#00E5FF] active:scale-95"
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{sa.testPermissions}</span>
+              </button>
+              {permStatus && (
+                <div className="mt-2 grid grid-cols-3 gap-1 text-center text-[10px] font-black">
+                  {(
+                    [
+                      { label: sa.permCall, ok: permStatus.callPhone },
+                      { label: sa.permSms, ok: permStatus.sendSms },
+                      { label: sa.permLocation, ok: permStatus.location },
+                    ] as const
+                  ).map((p) => (
+                    <div
+                      key={p.label}
+                      className={`truncate rounded border px-1 py-1 ${
+                        p.ok
+                          ? 'border-[#30D158] text-[#30D158]'
+                          : 'border-[#FF3B30] text-[#FF3B30]'
+                      }`}
+                    >
+                      {p.label}: {p.ok ? sa.granted : sa.needed}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Recent Scans History */}

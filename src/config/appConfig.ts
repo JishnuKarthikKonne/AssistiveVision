@@ -89,6 +89,7 @@ export const RADAR_CONFIG = {
   scoreThreshold: 0.45,
   maxResults: 6,
   zoneCooldownMs: 4000,
+  collisionCooldownMs: 4000,
   detectionIntervalMs: 110,
   captureMaxWidth: 1024,
   captureJpegQuality: 0.88,
@@ -120,6 +121,11 @@ export const STORAGE_KEYS = {
   emergencyPhone: 'av_emergency_phone',
   speechRate: 'av_speech_rate',
   scanHistory: 'av_scan_history',
+  collisionVoiceEnabled: 'av_collision_voice',
+  sightProfile: 'av_sight_profile',
+  sosAutoCall: 'av_sos_auto_call',
+  sosAutoSms: 'av_sos_auto_sms',
+  sosAutoWhatsapp: 'av_sos_auto_whatsapp',
 } as const;
 
 export function getLanguageMeta(code: LanguageCode): SupportedLanguage {

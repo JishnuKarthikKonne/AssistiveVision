@@ -4,6 +4,7 @@ import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import {
   DEFAULT_LANGUAGE,
   getLanguageMeta,
+  RADAR_CONFIG,
   STORAGE_KEYS,
   type LanguageCode,
 } from '../config/appConfig';
@@ -16,8 +17,10 @@ export const PRIORITY = {
   NORMAL: 2,
 } as const;
 
+export const COLLISION_COOLDOWN_MS = RADAR_CONFIG.collisionCooldownMs;
+
 export type SpeechPriority = (typeof PRIORITY)[keyof typeof PRIORITY];
-export type SpeechSource = 'AI_ASSISTANT' | 'SYSTEM';
+export type SpeechSource = 'AI_ASSISTANT' | 'COLLISION_ALERT' | 'SYSTEM';
 
 export type HapticPattern =
   | 'tap'
@@ -48,6 +51,7 @@ export type VoiceIntent =
   | { type: 'RADAR'; enabled: boolean }
   | { type: 'SONAR'; enabled: boolean }
   | { type: 'TORCH'; enabled: boolean }
+  | { type: 'NO_SPECTACLES'; enabled: boolean }
   | { type: 'WHERE_AM_I' }
   | { type: 'EMERGENCY_SOS' }
   | { type: 'MEDICINE_EXPIRY' }
@@ -111,6 +115,7 @@ export interface SpeakOptions {
   rate?: number;
   replaceNormal?: boolean;
   source?: SpeechSource;
+  collisionDirection?: string;
   onEnd?: () => void;
 }
 
@@ -254,6 +259,26 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
   }
 
   if (
+    normalized.includes('no spectacles mode on') ||
+    normalized.includes('spectacles mode on') ||
+    normalized.includes('no glasses mode on') ||
+    normalized === 'glasses off' ||
+    normalized === 'without glasses'
+  ) {
+    return { type: 'NO_SPECTACLES', enabled: true };
+  }
+
+  if (
+    normalized.includes('no spectacles mode off') ||
+    normalized.includes('spectacles mode off') ||
+    normalized.includes('no glasses mode off') ||
+    normalized === 'glasses on' ||
+    normalized === 'with glasses'
+  ) {
+    return { type: 'NO_SPECTACLES', enabled: false };
+  }
+
+  if (
     normalized.includes('torch on') ||
     normalized.includes('flashlight on') ||
     normalized.includes('turn on torch') ||
@@ -276,6 +301,8 @@ export function parseVoiceIntent(transcript: string): VoiceIntent {
     normalized === 'sos' ||
     normalized === 'help me' ||
     normalized === 'emergency sos' ||
+    normalized === 'call emergency' ||
+    normalized.includes('call emergency') ||
     normalized.includes('send sos')
   ) {
     return { type: 'EMERGENCY_SOS' };
@@ -529,6 +556,9 @@ class SpeechService {
   private speechGeneration = 0;
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private nativeSupportPrompted = new Set<string>();
+  private lastCollisionAlertTimeMs = 0;
+  private lastCollisionDirection: string | null = null;
+  private collisionClearSinceMs: number | null = null;
   private wakeLock: WakeLockSentinel | null = null;
   private recognition: BrowserSpeechRecognition | null = null;
   private isListeningActive = false;
@@ -696,6 +726,28 @@ class SpeechService {
     }
   }
 
+  public resetCollisionAlertState(nowMs: number = performance.now()): void {
+    if (this.lastCollisionDirection === null) {
+      this.collisionClearSinceMs = null;
+      return;
+    }
+    if (this.collisionClearSinceMs === null) {
+      this.collisionClearSinceMs = nowMs;
+      return;
+    }
+    // Clear duplicate-direction lock after 800ms of safe walking path.
+    if (nowMs - this.collisionClearSinceMs >= 800) {
+      this.lastCollisionDirection = null;
+      this.collisionClearSinceMs = null;
+    }
+  }
+
+  public clearCollisionCooldown(): void {
+    this.lastCollisionAlertTimeMs = 0;
+    this.lastCollisionDirection = null;
+    this.collisionClearSinceMs = null;
+  }
+
   public speak(
     text: string,
     priority: SpeechPriority = PRIORITY.NORMAL,
@@ -707,15 +759,41 @@ class SpeechService {
         ? { ...(maybeOptions ?? {}), lang: langOverrideOrOptions }
         : (langOverrideOrOptions ?? {});
 
-    // AI-only speech gate: silently ignore all SYSTEM speech calls.
+    // Two-tier voice gate: allow only AI_ASSISTANT and COLLISION_ALERT; ignore SYSTEM chatter.
     const source: SpeechSource = options.source ?? 'SYSTEM';
-    if (source !== 'AI_ASSISTANT') {
+    if (source !== 'AI_ASSISTANT' && source !== 'COLLISION_ALERT') {
       return;
     }
 
     const trimmed = text.trim();
     if (!trimmed) {
       return;
+    }
+
+    if (source === 'COLLISION_ALERT') {
+      const nowMs = performance.now();
+      this.collisionClearSinceMs = null;
+      const directionKey = (options.collisionDirection ?? trimmed)
+        .trim()
+        .toUpperCase();
+
+      if (
+        this.lastCollisionAlertTimeMs > 0 &&
+        nowMs - this.lastCollisionAlertTimeMs < COLLISION_COOLDOWN_MS
+      ) {
+        return;
+      }
+
+      if (
+        this.lastCollisionDirection === directionKey &&
+        this.lastCollisionAlertTimeMs > 0 &&
+        nowMs - this.lastCollisionAlertTimeMs < COLLISION_COOLDOWN_MS * 2
+      ) {
+        return;
+      }
+
+      this.lastCollisionAlertTimeMs = nowMs;
+      this.lastCollisionDirection = directionKey;
     }
 
     for (const listener of this.announcementListeners) {
