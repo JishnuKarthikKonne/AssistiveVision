@@ -91,6 +91,8 @@ export const RADAR_CONFIG = {
   zoneCooldownMs: 4000,
   collisionCooldownMs: 4000,
   detectionIntervalMs: 140,
+  terrainWatchdogIntervalMs: 4000,
+  terrainCooldownMs: 6000,
   captureMaxWidth: 1280,
   captureJpegQuality: 0.88,
   approachWindowMs: 500,
@@ -131,6 +133,7 @@ export const STORAGE_KEYS = {
   sosAutoCall: 'av_sos_auto_call',
   sosAutoSms: 'av_sos_auto_sms',
   sosAutoWhatsapp: 'av_sos_auto_whatsapp',
+  stepStairAlerts: 'av_step_stair_alerts',
 } as const;
 
 export function getLanguageMeta(code: LanguageCode): SupportedLanguage {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   Check,
+  Compass,
   Copy,
   Crosshair,
   Eye,
@@ -55,6 +56,7 @@ interface SettingsModalProps {
   cameraLabel: string;
   autoTorchEnabled: boolean;
   collisionVoiceEnabled: boolean;
+  stepStairAlertsEnabled: boolean;
   sonarEnabled: boolean;
   wearableEnabled: boolean;
   savedContactsCount: number;
@@ -67,6 +69,7 @@ interface SettingsModalProps {
   onSwitchCamera: () => void;
   onToggleAutoTorch: () => void;
   onToggleCollisionVoice: () => void;
+  onToggleStepStairAlerts: () => void;
   onToggleSonar: () => void;
   onToggleWearable: () => void;
   onEmergencyPhoneChange: (phone: string) => void;
@@ -123,6 +126,7 @@ export function SettingsModal({
   cameraLabel,
   autoTorchEnabled,
   collisionVoiceEnabled,
+  stepStairAlertsEnabled,
   sonarEnabled,
   wearableEnabled,
   savedContactsCount,
@@ -135,6 +139,7 @@ export function SettingsModal({
   onSwitchCamera,
   onToggleAutoTorch,
   onToggleCollisionVoice,
+  onToggleStepStairAlerts,
   onToggleSonar,
   onToggleWearable,
   onEmergencyPhoneChange,
@@ -738,6 +743,39 @@ export function SettingsModal({
               }`}
             >
               {collisionVoiceEnabled ? t.on : t.off}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleStepStairAlerts}
+            aria-pressed={stepStairAlertsEnabled}
+            aria-label={`${t.stepStairAlerts} ${stepStairAlertsEnabled ? t.on : t.off}`}
+            className={`flex min-h-15 shrink-0 w-full items-center justify-between gap-3 rounded-xl border-2 px-3.5 py-2.5 text-left active:scale-[0.98] ${
+              stepStairAlertsEnabled
+                ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                : 'border-white bg-neutral-950 text-white'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <Compass className="h-6 w-6 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-base font-black leading-tight sm:text-lg">
+                  {t.stepStairAlerts}
+                </p>
+                <p className="text-xs font-semibold leading-tight sm:text-sm">
+                  {t.stepStairAlertsSub}
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-lg border-2 px-2.5 py-1 text-xs font-black sm:text-sm ${
+                stepStairAlertsEnabled
+                  ? 'border-black bg-black text-[#FFD60A]'
+                  : 'border-white bg-black text-white'
+              }`}
+            >
+              {stepStairAlertsEnabled ? t.on : t.off}
             </span>
           </button>
 

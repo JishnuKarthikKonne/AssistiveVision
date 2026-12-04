@@ -88,6 +88,7 @@ import {
 import {
   answerVisualQuestion,
   checkMedicineAndExpiry,
+  checkWalkingHazards,
   clearApiKey,
   describeLocationWithGps,
   describeScene,
@@ -180,6 +181,10 @@ export function App() {
   const lastResultRef = useRef<string>('');
   const faceCheckInFlightRef = useRef<boolean>(false);
   const lastFaceDetectTsRef = useRef<number>(0);
+  const lastStepHapticTsRef = useRef<number>(0);
+  const lastTerrainWatchdogTsRef = useRef<number>(0);
+  const terrainWatchdogInFlightRef = useRef<boolean>(false);
+  const lastTerrainAlertTsRef = useRef<number>(0);
   const personCooldownsRef = useRef<Map<string, number>>(new Map());
   const lastCapturedImageRef = useRef<{
     image: string;
@@ -216,6 +221,10 @@ export function App() {
     () => readStoredBoolean(STORAGE_KEYS.collisionVoiceEnabled, true),
   );
   const collisionVoiceRef = useRef<boolean>(collisionVoiceEnabled);
+  const [stepStairAlertsEnabled, setStepStairAlertsEnabled] = useState<boolean>(
+    () => readStoredBoolean(STORAGE_KEYS.stepStairAlerts, true),
+  );
+  const stepStairAlertsRef = useRef<boolean>(stepStairAlertsEnabled);
   const [sonarEnabled, setSonarEnabled] = useState<boolean>(() =>
     readStoredBoolean(STORAGE_KEYS.sonarEnabled, false),
   );
@@ -306,6 +315,18 @@ export function App() {
       // Ignore storage errors.
     }
   }, [collisionVoiceEnabled]);
+
+  useEffect(() => {
+    stepStairAlertsRef.current = stepStairAlertsEnabled;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.stepStairAlerts,
+        String(stepStairAlertsEnabled),
+      );
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [stepStairAlertsEnabled]);
 
   useEffect(() => {
     sightProfileRef.current = sightProfile;
@@ -587,6 +608,76 @@ export function App() {
                     });
                 }
 
+                // Step, Staircase & Curb Drop-Off Detection (offline Sobel riser heuristic + 4s Gemini terrain watchdog).
+                if (stepStairAlertsRef.current) {
+                  const infImgData = cameraRef.current?.getInferenceImageData();
+                  if (infImgData) {
+                    const stepRes = obstacleService.detectStepPattern(infImgData);
+                    if (stepRes.stepHazard) {
+                      if (!analysis.collisionSteering) {
+                        setGuidance(getTranslations(currentLang).radar.stepHazardHud);
+                      }
+                      if (now - lastStepHapticTsRef.current >= 2500) {
+                        lastStepHapticTsRef.current = now;
+                        speechService.vibrate(HAPTIC_PATTERNS.STEP_HAZARD);
+                      }
+                    }
+                  }
+
+                  if (
+                    typeof navigator !== 'undefined' &&
+                    navigator.onLine &&
+                    Boolean(resolveApiKey()) &&
+                    !terrainWatchdogInFlightRef.current &&
+                    now - lastTerrainWatchdogTsRef.current >=
+                      RADAR_CONFIG.terrainWatchdogIntervalMs
+                  ) {
+                    const frameJpeg = cameraRef.current?.captureInferenceJpeg();
+                    if (frameJpeg) {
+                      lastTerrainWatchdogTsRef.current = now;
+                      terrainWatchdogInFlightRef.current = true;
+                      void checkWalkingHazards(frameJpeg)
+                        .then((token) => {
+                          if (cancelled || token === 'CLEAR') return;
+                          const langNow = languageRef.current;
+                          const trNow = getTranslations(langNow).radar;
+                          const warnMsg =
+                            token === 'STAIRS_UP'
+                              ? trNow.stairsUp
+                              : token === 'STAIRS_DOWN'
+                                ? trNow.stairsDown
+                                : trNow.curbDrop;
+
+                          setGuidance(warnMsg);
+                          const alertNow = performance.now();
+                          if (
+                            alertNow - lastTerrainAlertTsRef.current >=
+                            RADAR_CONFIG.terrainCooldownMs
+                          ) {
+                            lastTerrainAlertTsRef.current = alertNow;
+                            speechService.vibrate(HAPTIC_PATTERNS.STEP_HAZARD);
+                            speechService.speak(
+                              warnMsg,
+                              PRIORITY.CRITICAL,
+                              langNow,
+                              {
+                                source: 'COLLISION_ALERT',
+                                collisionDirection: token,
+                                cooldownMs: RADAR_CONFIG.terrainCooldownMs,
+                              },
+                            );
+                          }
+                        })
+                        .catch(() => {
+                          // Silent resilience for background terrain watchdog.
+                        })
+                        .finally(() => {
+                          terrainWatchdogInFlightRef.current = false;
+                        });
+                    }
+                  }
+                }
+
                 if (analysis.alert) {
                   if (soundService.isSonarEnabled()) {
                     soundService.playSpatialSonar(
@@ -816,6 +907,12 @@ export function App() {
       }
       return next;
     });
+  }, []);
+
+  const handleToggleStepStairAlerts = useCallback(() => {
+    void speechService.unlockAll();
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    setStepStairAlertsEnabled((prev) => !prev);
   }, []);
 
   const handleSetTorch = useCallback(async (enabled: boolean) => {
@@ -2469,6 +2566,7 @@ export function App() {
           cameraLabel={cameraInfo.label}
           autoTorchEnabled={autoTorchEnabled}
           collisionVoiceEnabled={collisionVoiceEnabled}
+          stepStairAlertsEnabled={stepStairAlertsEnabled}
           sonarEnabled={sonarEnabled}
           wearableEnabled={wearableEnabled}
           savedContactsCount={savedContactsCount}
@@ -2481,6 +2579,7 @@ export function App() {
           onSwitchCamera={() => void handleSwitchCamera()}
           onToggleAutoTorch={handleToggleAutoTorch}
           onToggleCollisionVoice={handleToggleCollisionVoice}
+          onToggleStepStairAlerts={handleToggleStepStairAlerts}
           onToggleSonar={handleToggleSonar}
           onToggleWearable={handleToggleWearable}
           onEmergencyPhoneChange={handleEmergencyPhoneChange}

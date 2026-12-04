@@ -174,6 +174,7 @@ async function generateWithFallback(
   options?: {
     systemInstruction?: string;
     temperature?: number;
+    maxOutputTokens?: number;
   },
 ): Promise<{ text: string; model: string }> {
   const cleanKey = apiKey.replace(/[\r\n]+/g, '').trim();
@@ -196,6 +197,9 @@ async function generateWithFallback(
       }
       if (typeof options?.temperature === 'number') {
         config.temperature = options.temperature;
+      }
+      if (typeof options?.maxOutputTokens === 'number') {
+        config.maxOutputTokens = options.maxOutputTokens;
       }
 
       const response = await ai.models.generateContent({
@@ -644,4 +648,42 @@ export async function identifyPersonWithGemini(
   });
 
   return text;
+}
+
+export type TerrainHazardToken =
+  | 'STAIRS_UP'
+  | 'STAIRS_DOWN'
+  | 'CURB_DROP'
+  | 'CLEAR';
+
+export async function checkWalkingHazards(
+  frameBase64: string,
+): Promise<TerrainHazardToken> {
+  const apiKey = resolveApiKey();
+  if (!apiKey) {
+    return 'CLEAR';
+  }
+
+  try {
+    const { text } = await generateWithFallback(
+      apiKey,
+      [GEMINI_FAST_MODEL],
+      buildImageContents(
+        frameBase64,
+        'Inspect the walking path ahead. Reply ONLY with one token: STAIRS_UP, STAIRS_DOWN, CURB_DROP, or CLEAR.',
+      ),
+      {
+        temperature: 0.1,
+        maxOutputTokens: 12,
+      },
+    );
+
+    const token = text.toUpperCase().trim();
+    if (token.includes('STAIRS_UP')) return 'STAIRS_UP';
+    if (token.includes('STAIRS_DOWN')) return 'STAIRS_DOWN';
+    if (token.includes('CURB_DROP')) return 'CURB_DROP';
+    return 'CLEAR';
+  } catch {
+    return 'CLEAR';
+  }
 }

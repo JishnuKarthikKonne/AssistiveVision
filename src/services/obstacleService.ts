@@ -64,6 +64,12 @@ export interface CollisionSteeringDecision {
   label: string;
 }
 
+export interface StepHazardResult {
+  stepHazard: boolean;
+  bandCount: number;
+  consecutiveFrames: number;
+}
+
 export interface RadarAlertEvent {
   zoneKey: Lane | 'ALL_BLOCKED';
   urgency: AlertUrgency;
@@ -264,6 +270,7 @@ class ObstacleService {
   private lastVideoTimeMs = -1;
   private areaHistory = new Map<string, AreaHistorySample[]>();
   private lastFastApproachTimeMs = 0;
+  private consecutiveStepFrames = 0;
 
   public async initialize(): Promise<ObjectDetector> {
     if (this.detector) {
@@ -328,6 +335,7 @@ class ObstacleService {
     this.lastVideoTimeMs = -1;
     this.areaHistory.clear();
     this.lastFastApproachTimeMs = 0;
+    this.consecutiveStepFrames = 0;
   }
 
   public detectFrame(
@@ -826,6 +834,112 @@ class ObstacleService {
     }
 
     return false;
+  }
+
+  /**
+   * Offline Parallel-Riser Step Heuristic operating on the bottom 40% center walking lane
+   * of the 320x240 offscreen canvas using horizontal Sobel edge gradients across scanlines.
+   */
+  public detectStepPattern(imageData: ImageData): StepHazardResult {
+    const { width, height, data } = imageData;
+    if (width < 48 || height < 48) {
+      this.consecutiveStepFrames = 0;
+      return { stepHazard: false, bandCount: 0, consecutiveFrames: 0 };
+    }
+
+    const startY = Math.max(1, Math.floor(height * 0.6));
+    const endY = height - 2;
+    const startX = Math.max(1, Math.floor(width * 0.34));
+    const endX = Math.min(width - 2, Math.ceil(width * 0.66));
+    const laneSpan = endX - startX + 1;
+    if (laneSpan < 16 || endY - startY < 16) {
+      this.consecutiveStepFrames = 0;
+      return { stepHazard: false, bandCount: 0, consecutiveFrames: 0 };
+    }
+
+    const lumaAt = (x: number, y: number): number => {
+      const idx = (y * width + x) * 4;
+      return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    };
+
+    const edgeRows: number[] = [];
+    for (let y = startY; y <= endY; y += 1) {
+      let strongCols = 0;
+      let gySum = 0;
+
+      for (let x = startX; x <= endX; x += 1) {
+        // Horizontal-edge Sobel kernel (vertical luminance gradient across scanlines)
+        const gy = Math.abs(
+          -lumaAt(x - 1, y - 1) -
+            2 * lumaAt(x, y - 1) -
+            lumaAt(x + 1, y - 1) +
+            lumaAt(x - 1, y + 1) +
+            2 * lumaAt(x, y + 1) +
+            lumaAt(x + 1, y + 1),
+        );
+        gySum += gy;
+        if (gy >= 64) {
+          strongCols += 1;
+        }
+      }
+
+      const strongRatio = strongCols / laneSpan;
+      const meanGy = gySum / laneSpan;
+      if (strongRatio >= 0.34 && meanGy >= 36) {
+        edgeRows.push(y);
+      }
+    }
+
+    // Group contiguous scanlines into discrete horizontal edge bands.
+    const bandCenters: number[] = [];
+    if (edgeRows.length > 0) {
+      let bandStart = edgeRows[0];
+      let bandEnd = edgeRows[0];
+      for (let i = 1; i < edgeRows.length; i += 1) {
+        if (edgeRows[i] - bandEnd <= 2) {
+          bandEnd = edgeRows[i];
+        } else {
+          bandCenters.push((bandStart + bandEnd) / 2);
+          bandStart = edgeRows[i];
+          bandEnd = edgeRows[i];
+        }
+      }
+      bandCenters.push((bandStart + bandEnd) / 2);
+    }
+
+    let evenlySpacedMatched = false;
+    if (bandCenters.length >= 4) {
+      const gaps: number[] = [];
+      for (let i = 1; i < bandCenters.length; i += 1) {
+        const g = bandCenters[i] - bandCenters[i - 1];
+        if (g >= 4) {
+          gaps.push(g);
+        }
+      }
+
+      if (gaps.length >= 3) {
+        const sorted = [...gaps].sort((a, b) => a - b);
+        const medianGap = sorted[Math.floor(sorted.length / 2)];
+        const minOk = medianGap * 0.45;
+        const maxOk = medianGap * 1.85;
+        const alignedCount = gaps.filter((g) => g >= minOk && g <= maxOk).length;
+        if (alignedCount >= 3 && medianGap >= 4) {
+          evenlySpacedMatched = true;
+        }
+      }
+    }
+
+    if (evenlySpacedMatched) {
+      this.consecutiveStepFrames += 1;
+    } else {
+      this.consecutiveStepFrames = 0;
+    }
+
+    return {
+      stepHazard: this.consecutiveStepFrames >= 3,
+      bandCount: bandCenters.length,
+      consecutiveFrames: this.consecutiveStepFrames,
+    };
   }
 
   public dispose(): void {

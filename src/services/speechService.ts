@@ -28,6 +28,7 @@ export type HapticPattern =
   | 'warning'
   | 'critical'
   | 'fast_approach'
+  | 'step_hazard'
   | 'geiger_lock'
   | 'success'
   | 'listening';
@@ -40,6 +41,7 @@ export const HAPTIC_PATTERNS = {
   OBSTACLE_WARNING: 'warning',
   OBSTACLE_CRITICAL: 'critical',
   FAST_APPROACH: 'fast_approach',
+  STEP_HAZARD: 'step_hazard',
   GEIGER_LOCK: 'geiger_lock',
 } as const satisfies Record<string, HapticPattern>;
 
@@ -117,6 +119,7 @@ export interface SpeakOptions {
   replaceNormal?: boolean;
   source?: SpeechSource;
   collisionDirection?: string;
+  cooldownMs?: number;
   onEnd?: () => void;
 }
 
@@ -784,13 +787,14 @@ class SpeechService {
     if (source === 'COLLISION_ALERT') {
       const nowMs = performance.now();
       this.collisionClearSinceMs = null;
+      const effectiveCooldown = options.cooldownMs ?? COLLISION_COOLDOWN_MS;
       const directionKey = (options.collisionDirection ?? trimmed)
         .trim()
         .toUpperCase();
 
       if (
         this.lastCollisionAlertTimeMs > 0 &&
-        nowMs - this.lastCollisionAlertTimeMs < COLLISION_COOLDOWN_MS
+        nowMs - this.lastCollisionAlertTimeMs < effectiveCooldown
       ) {
         return;
       }
@@ -798,7 +802,7 @@ class SpeechService {
       if (
         this.lastCollisionDirection === directionKey &&
         this.lastCollisionAlertTimeMs > 0 &&
-        nowMs - this.lastCollisionAlertTimeMs < COLLISION_COOLDOWN_MS * 2
+        nowMs - this.lastCollisionAlertTimeMs < effectiveCooldown * 2
       ) {
         return;
       }
@@ -1319,6 +1323,10 @@ class SpeechService {
           vibrateFallback([200, 60, 200, 60, 250]);
           await Haptics.vibrate({ duration: 250 });
           break;
+        case 'step_hazard':
+          vibrateFallback([120, 60, 120]);
+          await Haptics.impact({ style: ImpactStyle.Heavy });
+          break;
         case 'geiger_lock':
           vibrateFallback([60, 40, 60]);
           await Haptics.impact({ style: ImpactStyle.Heavy });
@@ -1346,6 +1354,9 @@ class SpeechService {
           break;
         case 'fast_approach':
           vibrateFallback([200, 60, 200, 60, 250]);
+          break;
+        case 'step_hazard':
+          vibrateFallback([120, 60, 120]);
           break;
         case 'geiger_lock':
           vibrateFallback([60, 40, 60]);

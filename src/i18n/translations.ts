@@ -69,6 +69,10 @@ export interface AppTranslations {
     directlyAhead: string;
     onYourRight: string;
     sideAlertTemplate: string;
+    stairsUp: string;
+    stairsDown: string;
+    curbDrop: string;
+    stepHazardHud: string;
     objects: Record<string, string>;
   };
   actions: {
@@ -144,6 +148,8 @@ export interface AppTranslations {
     stereoSonarSub: string;
     wearableControls: string;
     wearableControlsSub: string;
+    stepStairAlerts: string;
+    stepStairAlertsSub: string;
     savedContacts: string;
     savedContactsSub: string;
     on: string;
@@ -471,6 +477,10 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       directlyAhead: 'directly ahead',
       onYourRight: 'on your right',
       sideAlertTemplate: '{object} {proximity} {direction}',
+      stairsUp: 'Caution, stairs going up ahead',
+      stairsDown: 'Caution, stairs going down ahead',
+      curbDrop: 'Caution, step or curb ahead',
+      stepHazardHud: 'Step / stair edge ahead',
       objects: EN_OBJECTS,
     },
     actions: {
@@ -549,6 +559,8 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       stereoSonarSub: 'Spatial left, center, and right audio pulses',
       wearableControls: 'WEARABLE CONTROLS',
       wearableControlsSub: 'Bluetooth earbuds & shutter shortcuts',
+      stepStairAlerts: 'STEP & STAIR ALERTS',
+      stepStairAlertsSub: 'Detects stairs, steps, and curb drop-offs ahead',
       savedContacts: 'SAVED CONTACTS / FACE ID',
       savedContactsSub: 'On-Device • {count} saved',
       on: 'ON',
@@ -651,6 +663,10 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       directlyAhead: 'ठीक सामने',
       onYourRight: 'आपके दाएँ ओर',
       sideAlertTemplate: '{direction} {object} {proximity} है',
+      stairsUp: 'सावधान, आगे ऊपर जाने वाली सीढ़ियाँ हैं',
+      stairsDown: 'सावधान, आगे नीचे जाने वाली सीढ़ियाँ हैं',
+      curbDrop: 'सावधान, आगे सीढ़ी या किनारा है',
+      stepHazardHud: 'आगे सीढ़ी / किनारा',
       objects: HI_OBJECTS,
     },
     actions: {
@@ -729,6 +745,8 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       stereoSonarSub: 'बाएँ, मध्य और दाएँ ध्वनि संकेत',
       wearableControls: 'वियरेबल नियंत्रण',
       wearableControlsSub: 'ब्लूटूथ ईयरबड और शटर शॉर्टकट',
+      stepStairAlerts: 'सीढ़ी और किनारा अलर्ट',
+      stepStairAlertsSub: 'आगे सीढ़ियाँ, कदम और किनारा पहचानता है',
       savedContacts: 'सहेजे गए लोग / फेस आईडी',
       savedContactsSub: 'डिवाइस पर • {count} सहेजे गए',
       on: 'चालू',
@@ -831,6 +849,10 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       directlyAhead: 'நேர் முன்னால்',
       onYourRight: 'உங்கள் வலதுபுறம்',
       sideAlertTemplate: '{direction} {object} {proximity} உள்ளது',
+      stairsUp: 'கவனம், முன்னால் மேலே செல்லும் படிகள் உள்ளன',
+      stairsDown: 'கவனம், முன்னால் கீழே இறங்கும் படிகள் உள்ளன',
+      curbDrop: 'கவனம், முன்னால் படி அல்லது விளிம்பு உள்ளது',
+      stepHazardHud: 'முன்னால் படி / விளிம்பு',
       objects: TA_OBJECTS,
     },
     actions: {
@@ -909,6 +931,8 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       stereoSonarSub: 'இடது, நடு, வலது ஒலி எச்சரிக்கை',
       wearableControls: 'அணியக்கூடிய கட்டுப்பாடு',
       wearableControlsSub: 'புளூடூத் இயர்பட் & ஷட்டர் விசைகள்',
+      stepStairAlerts: 'படி & படிக்கட்டு எச்சரிக்கை',
+      stepStairAlertsSub: 'முன்னால் படிகள் மற்றும் விளிம்புகளைக் கண்டறியும்',
       savedContacts: 'சேமித்த நபர்கள் / முக ஐடி',
       savedContactsSub: 'சாதனத்தில் • {count} சேமிப்பு',
       on: 'இயக்கம்',
@@ -1011,6 +1035,10 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       directlyAhead: 'సరిగ్గా మీ ముందు',
       onYourRight: 'మీ కుడివైపు',
       sideAlertTemplate: '{direction} {object} {proximity} ఉంది',
+      stairsUp: 'జాగ్రత్త, ముందు పైకి వెళ్ళే మెట్లు ఉన్నాయి',
+      stairsDown: 'జాగ్రత్త, ముందు కిందకు వెళ్ళే మెట్లు ఉన్నాయి',
+      curbDrop: 'జాగ్రత్త, ముందు మెట్టు లేదా అంచు ఉంది',
+      stepHazardHud: 'ముందు మెట్టు / అంచు',
       objects: TE_OBJECTS,
     },
     actions: {
@@ -1089,6 +1117,8 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       stereoSonarSub: 'ఎడమ, మధ్య, కుడి ఆడియో సంకేతాలు',
       wearableControls: 'వేరబుల్ నియంత్రణలు',
       wearableControlsSub: 'బ్లూటూత్ ఇయర్‌బడ్ & షట్టర్ షార్ట్‌కట్లు',
+      stepStairAlerts: 'మెట్లు & అంచు హెచ్చరికలు',
+      stepStairAlertsSub: 'ముందున్న మెట్లు మరియు అంచులను గుర్తిస్తుంది',
       savedContacts: 'సేవ్ చేసిన వ్యక్తులు / ఫేస్ ఐడీ',
       savedContactsSub: 'పరికరంలో • {count} సేవ్ చేయబడ్డాయి',
       on: 'ఆన్',
@@ -1191,6 +1221,10 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       directlyAhead: 'ನೇರವಾಗಿ ನಿಮ್ಮ ಮುಂದೆ',
       onYourRight: 'ನಿಮ್ಮ ಬಲಭಾಗದಲ್ಲಿ',
       sideAlertTemplate: '{direction} {object} {proximity}',
+      stairsUp: 'ಎಚ್ಚರಿಕೆ, ಮುಂದೆ ಮೇಲಕ್ಕೆ ಹತ್ತುವ ಮೆಟ್ಟಿಲುಗಳಿವೆ',
+      stairsDown: 'ಎಚ್ಚರಿಕೆ, ಮುಂದೆ ಕೆಳಗೆ ಇಳಿಯುವ ಮೆಟ್ಟಿಲುಗಳಿವೆ',
+      curbDrop: 'ಎಚ್ಚರಿಕೆ, ಮುಂದೆ ಮೆಟ್ಟಿಲು ಅಥವಾ ಅಂಚು ಇದೆ',
+      stepHazardHud: 'ಮುಂದೆ ಮೆಟ್ಟಿಲು / ಅಂಚು',
       objects: KN_OBJECTS,
     },
     actions: {
@@ -1269,6 +1303,8 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       stereoSonarSub: 'ಎಡ, ಮಧ್ಯ, ಬಲ ಧ್ವನಿ ಸಂಕೇತಗಳು',
       wearableControls: 'ವೇರಬಲ್ ನಿಯಂತ್ರಣಗಳು',
       wearableControlsSub: 'ಬ್ಲೂಟೂತ್ ಇಯರ್‌ಬಡ್ ಮತ್ತು ಶಟರ್ ಶಾರ್ಟ್‌ಕಟ್',
+      stepStairAlerts: 'ಮೆಟ್ಟಿಲು ಮತ್ತು ಅಂಚಿನ ಎಚ್ಚರಿಕೆಗಳು',
+      stepStairAlertsSub: 'ಮುಂದಿರುವ ಮೆಟ್ಟಿಲುಗಳು ಮತ್ತು ಅಂಚುಗಳನ್ನು ಗುರುತಿಸುತ್ತದೆ',
       savedContacts: 'ಉಳಿಸಿದ ಜನರು / ಫೇಸ್ ಐಡಿ',
       savedContactsSub: 'ಸಾಧನದಲ್ಲಿ • {count} ಉಳಿಸಲಾಗಿದೆ',
       on: 'ಆನ್',
@@ -1371,6 +1407,10 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       directlyAhead: 'നേരെ മുന്നിൽ',
       onYourRight: 'നിങ്ങളുടെ വലതുവശത്ത്',
       sideAlertTemplate: '{direction} {object} {proximity}',
+      stairsUp: 'സൂക്ഷിക്കുക, മുന്നിൽ മുകളിലേക്കുള്ള പടികളുണ്ട്',
+      stairsDown: 'സൂക്ഷിക്കുക, മുന്നിൽ താഴേക്കുള്ള പടികളുണ്ട്',
+      curbDrop: 'സൂക്ഷിക്കുക, മുന്നിൽ പടിയോ അരികുകളോ ഉണ്ട്',
+      stepHazardHud: 'മുന്നിൽ പടി / അരിക്',
       objects: ML_OBJECTS,
     },
     actions: {
@@ -1449,6 +1489,8 @@ export const TRANSLATIONS: Record<LanguageCode, AppTranslations> = {
       stereoSonarSub: 'ഇടത്, നടു, വലത് ശബ്ദ സൂചനകൾ',
       wearableControls: 'വെയറബിൾ നിയന്ത്രണങ്ങൾ',
       wearableControlsSub: 'ബ്ലൂടൂത്ത് ഇയർബഡ് & ഷട്ടർ കുറുക്കുവഴികൾ',
+      stepStairAlerts: 'പടി & സ്റ്റെയർ മുന്നറിയിപ്പ്',
+      stepStairAlertsSub: 'മുന്നിലുള്ള പടികളും അരികുകളും തിരിച്ചറിയുന്നു',
       savedContacts: 'സേവ് ചെയ്ത ആളുകൾ / ഫേസ് ഐഡി',
       savedContactsSub: 'ഉപകരണത്തിൽ • {count} സേവ് ചെയ്തു',
       on: 'ഓൺ',

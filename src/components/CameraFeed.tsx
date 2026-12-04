@@ -57,6 +57,8 @@ export interface CameraFeedHandle {
   switchCamera: () => Promise<CameraInfo>;
   captureFrame: () => string | null;
   getInferenceFrame: () => InferenceFrame | null;
+  getInferenceImageData: () => ImageData | null;
+  captureInferenceJpeg: () => string | null;
   analyzeFrameQuality: () => FrameQualityResult;
   getVideoElement: () => HTMLVideoElement | null;
   retryCamera: () => Promise<void>;
@@ -1146,6 +1148,34 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         },
 
         getInferenceFrame: () => syncInferenceFrame(true),
+
+        getInferenceImageData: (): ImageData | null => {
+          const infCanvas = inferenceCanvasRef.current;
+          if (!infCanvas || infCanvas.width <= 0 || infCanvas.height <= 0) {
+            return null;
+          }
+          const ctx = infCanvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return null;
+          try {
+            return ctx.getImageData(0, 0, infCanvas.width, infCanvas.height);
+          } catch {
+            return null;
+          }
+        },
+
+        captureInferenceJpeg: (): string | null => {
+          const frame = syncInferenceFrame(false);
+          const canvas = frame?.canvas ?? inferenceCanvasRef.current;
+          if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
+            return null;
+          }
+          try {
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+            return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
+          } catch {
+            return null;
+          }
+        },
 
         analyzeFrameQuality: (): FrameQualityResult => {
           const video = videoRef.current;
