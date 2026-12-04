@@ -59,9 +59,10 @@ import {
   type SosPreferences,
 } from './services/emergencyService';
 import {
+  detectAndMatchFaces,
   faceRecognitionService,
   getAllContacts,
-  recognizeFaces,
+  type DetectedFaceOverlay,
 } from './services/faceRecognitionService';
 import {
   obstacleService,
@@ -178,6 +179,7 @@ export function App() {
   const isAnalyzingRef = useRef<boolean>(false);
   const lastResultRef = useRef<string>('');
   const faceCheckInFlightRef = useRef<boolean>(false);
+  const lastFaceDetectTsRef = useRef<number>(0);
   const personCooldownsRef = useRef<Map<string, number>>(new Map());
   const lastCapturedImageRef = useRef<{
     image: string;
@@ -201,6 +203,7 @@ export function App() {
   const [findTarget, setFindTarget] = useState<string | null>(null);
   const [matchedTargetId, setMatchedTargetId] = useState<string | null>(null);
   const [obstacles, setObstacles] = useState<DetectedObstacle[]>([]);
+  const [detectedFaces, setDetectedFaces] = useState<DetectedFaceOverlay[]>([]);
   const [lanes, setLanes] = useState<Record<Lane, LaneSummary>>(INITIAL_LANES);
   const [guidance, setGuidance] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
@@ -531,52 +534,61 @@ export function App() {
                   setGuidance(analysis.isClear ? null : analysis.guidance);
                 }
 
-                const hasDetectedPerson = analysis.obstacles.some(
-                  (obs) =>
-                    obs.label === 'person' &&
-                    (obs.tier === 'WARNING' || obs.tier === 'CRITICAL'),
-                );
-
-                // Run passive FaceDetector only every 4th detection cycle (~560ms).
+                // Run FaceLandmarker every 250ms while Obstacle Radar is ON to render live face boxes & match contacts.
                 if (
-                  hasDetectedPerson &&
-                  detectCycleCountRef.current % 4 === 0 &&
-                  savedContactsCountRef.current > 0 &&
+                  now - lastFaceDetectTsRef.current >=
+                    FACE_CONFIG.faceRadarIntervalMs &&
                   !faceCheckInFlightRef.current
                 ) {
                   const faceSource = infFrame?.canvas ?? videoEl;
                   if (faceSource) {
+                    lastFaceDetectTsRef.current = now;
                     faceCheckInFlightRef.current = true;
-                    void recognizeFaces(faceSource)
-                      .then((match) => {
-                        if (cancelled || !match) return;
-                        const matchNow = performance.now();
-                        const lastShown =
-                          personCooldownsRef.current.get(match.name) ?? 0;
-                        if (
-                          lastShown === 0 ||
-                          matchNow - lastShown >=
-                            FACE_CONFIG.personRadarCooldownMs
-                        ) {
-                          personCooldownsRef.current.set(match.name, matchNow);
-                          const langNow = languageRef.current;
-                          const dirLocalized = translateFaceDirection(
-                            match.direction,
-                            langNow,
-                          );
-                          const nameWithRel = match.relationship
-                            ? `${match.name} (${match.relationship})`
-                            : match.name;
-                          const personalized = formatTemplate(
-                            getTranslations(langNow).announcements
-                              .personDirectionTemplate,
-                            { name: nameWithRel, direction: dirLocalized },
-                          );
-                          setGuidance(personalized);
+                    void detectAndMatchFaces(
+                      faceSource,
+                      infFrame?.videoWidth,
+                      infFrame?.videoHeight,
+                    )
+                      .then((overlays) => {
+                        if (cancelled) return;
+                        setDetectedFaces(overlays);
+
+                        const bestMatched = overlays
+                          .filter((f) => f.matched && f.name)
+                          .sort((a, b) => b.confidence - a.confidence)[0];
+
+                        if (bestMatched?.name) {
+                          const matchNow = performance.now();
+                          const lastShown =
+                            personCooldownsRef.current.get(bestMatched.name) ?? 0;
+                          if (
+                            lastShown === 0 ||
+                            matchNow - lastShown >=
+                              FACE_CONFIG.personRadarCooldownMs
+                          ) {
+                            personCooldownsRef.current.set(
+                              bestMatched.name,
+                              matchNow,
+                            );
+                            const langNow = languageRef.current;
+                            const dirLocalized = translateFaceDirection(
+                              bestMatched.direction,
+                              langNow,
+                            );
+                            const nameWithRel = bestMatched.relationship
+                              ? `${bestMatched.name} (${bestMatched.relationship})`
+                              : bestMatched.name;
+                            const personalized = formatTemplate(
+                              getTranslations(langNow).announcements
+                                .personDirectionTemplate,
+                              { name: nameWithRel, direction: dirLocalized },
+                            );
+                            setGuidance(personalized);
+                          }
                         }
                       })
                       .catch(() => {
-                        // Ignore transient frame recognition errors during live loop.
+                        // Ignore transient face landmarking errors during live loop.
                       })
                       .finally(() => {
                         faceCheckInFlightRef.current = false;
@@ -669,6 +681,7 @@ export function App() {
       setFindTarget(null);
       setMatchedTargetId(null);
       setObstacles([]);
+      setDetectedFaces([]);
       setLanes(INITIAL_LANES);
       setGuidance(null);
     } else {
@@ -1446,19 +1459,57 @@ export function App() {
     }
 
     let offlineMatchMsg: string | null = null;
+    let instantLocalSpoken = false;
     try {
-      const faceSource =
-        cameraRef.current?.getInferenceFrame()?.canvas ?? videoEl;
-      const match = await recognizeFaces(faceSource);
-      if (match) {
-        const dirLocalized = translateFaceDirection(match.direction, activeLang);
-        const nameWithRel = match.relationship
-          ? `${match.name} (${match.relationship})`
-          : match.name;
+      const infFrame = cameraRef.current?.getInferenceFrame();
+      const faceSource = infFrame?.canvas ?? videoEl;
+      const overlays = await detectAndMatchFaces(
+        faceSource,
+        infFrame?.videoWidth,
+        infFrame?.videoHeight,
+      );
+      setDetectedFaces(overlays);
+
+      const bestMatch = overlays
+        .filter((f) => f.matched && f.name)
+        .sort((a, b) => b.confidence - a.confidence)[0];
+
+      if (bestMatch?.name) {
+        const dirLocalized = translateFaceDirection(
+          bestMatch.direction,
+          activeLang,
+        );
+        const nameWithRel = bestMatch.relationship
+          ? `${bestMatch.name} (${bestMatch.relationship})`
+          : bestMatch.name;
         offlineMatchMsg = formatTemplate(tr.announcements.personDirectionTemplate, {
           name: nameWithRel,
           direction: dirLocalized,
         });
+
+        // Return instant local FaceLandmarker match immediately when confidence >= 0.86.
+        if (bestMatch.confidence >= FACE_CONFIG.instantConfidenceThreshold) {
+          instantLocalSpoken = true;
+          lastResultRef.current = offlineMatchMsg;
+          setScanHistory(
+            addScanHistoryEntry({
+              mode: tr.captions.recognizedPersonTitle,
+              text: offlineMatchMsg,
+              language: activeLang,
+            }),
+          );
+          setCaption({
+            title: tr.captions.recognizedPersonTitle,
+            text: offlineMatchMsg,
+            kind: 'result',
+          });
+          soundService.playSuccess();
+          speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+          speechService.speak(offlineMatchMsg, PRIORITY.NORMAL, activeLang, {
+            source: 'AI_ASSISTANT',
+            replaceNormal: true,
+          });
+        }
       }
     } catch {
       // Continue to Gemini verification if available.
@@ -1473,11 +1524,13 @@ export function App() {
     if (canVerifyWithGemini) {
       const liveFrame = cameraRef.current?.captureFrame();
       if (liveFrame) {
-        setCaption({
-          title: tr.captions.faceRecTitle,
-          text: offlineMatchMsg ?? ftNow.contactsUpgrade.verifyingOnline,
-          kind: 'loading',
-        });
+        if (!instantLocalSpoken) {
+          setCaption({
+            title: tr.captions.faceRecTitle,
+            text: offlineMatchMsg ?? ftNow.contactsUpgrade.verifyingOnline,
+            kind: 'loading',
+          });
+        }
 
         try {
           const geminiText = await identifyPersonWithGemini(liveFrame, activeLang);
@@ -1495,18 +1548,24 @@ export function App() {
               text: geminiText,
               kind: 'result',
             });
-            soundService.playSuccess();
-            speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
-            speechService.speak(geminiText, PRIORITY.NORMAL, activeLang, {
-              source: 'AI_ASSISTANT',
-              replaceNormal: true,
-            });
+            if (!instantLocalSpoken) {
+              soundService.playSuccess();
+              speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+              speechService.speak(geminiText, PRIORITY.NORMAL, activeLang, {
+                source: 'AI_ASSISTANT',
+                replaceNormal: true,
+              });
+            }
             return;
           }
         } catch {
-          // Gracefully fall back to offline MediaPipe match below if online check fails.
+          // Gracefully keep/fall back to offline MediaPipe match if online check fails.
         }
       }
+    }
+
+    if (instantLocalSpoken) {
+      return;
     }
 
     if (offlineMatchMsg) {
@@ -2054,6 +2113,7 @@ export function App() {
             steeringDirection={steeringDirection}
             language={language}
             obstacles={obstacles}
+            faces={detectedFaces}
             lanes={lanes}
             onCameraChange={setCameraInfo}
             onTorchChange={setTorchOn}

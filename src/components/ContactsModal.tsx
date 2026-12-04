@@ -5,6 +5,8 @@ import {
   Download,
   ImagePlus,
   Loader2,
+  Plus,
+  Save,
   ShieldCheck,
   Trash2,
   Upload,
@@ -17,12 +19,17 @@ import type { LanguageCode } from '../config/appConfig';
 import { getFeatureTranslations } from '../i18n/featureTranslations';
 import { formatTemplate, getTranslations } from '../i18n/translations';
 import {
+  ANGLE_LABELS,
+  MAX_CONTACT_SAMPLES,
+  type ContactAngleLabel,
+} from '../services/contactDbService';
+import {
   deleteContact,
-  enrollContact,
-  enrollContactFromGallery,
   exportContactsBackup,
+  faceRecognitionService,
   getAllContacts,
   importContactsBackup,
+  type ContactSample,
   type SavedContact,
 } from '../services/faceRecognitionService';
 import { soundService } from '../services/soundService';
@@ -35,6 +42,15 @@ interface ContactsModalProps {
   onClose: () => void;
 }
 
+function pickNextAngle(samples: ContactSample[]): ContactAngleLabel {
+  for (const label of ANGLE_LABELS) {
+    if (!samples.some((s) => s.angleLabel === label)) {
+      return label;
+    }
+  }
+  return ANGLE_LABELS[0];
+}
+
 export function ContactsModal({
   language,
   getVideoElement,
@@ -45,11 +61,15 @@ export function ContactsModal({
   const cu = getFeatureTranslations(language).contactsUpgrade;
 
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const existingGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const targetExistingContactRef = useRef<SavedContact | null>(null);
 
   const [name, setName] = useState('');
   const [relationship, setRelationship] = useState('');
   const [consentGranted, setConsentGranted] = useState(false);
+  const [activeAngle, setActiveAngle] = useState<ContactAngleLabel>('Front');
+  const [pendingSamples, setPendingSamples] = useState<ContactSample[]>([]);
   const [contacts, setContacts] = useState<SavedContact[]>([]);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{
@@ -90,59 +110,36 @@ export function ContactsModal({
     return t.captureFailed;
   };
 
-  const validateBeforeEnroll = (): {
-    trimmedName: string;
-    trimmedRelationship: string;
-  } | null => {
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setStatus({ type: 'error', message: t.enterNameFirst });
-      soundService.playAlert();
-      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
-      return null;
-    }
-
-    if (!consentGranted) {
-      setStatus({ type: 'error', message: t.grantConsentFirst });
-      soundService.playAlert();
-      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
-      return null;
-    }
-
-    return {
-      trimmedName,
-      trimmedRelationship: relationship.trim(),
-    };
+  const upsertPendingSample = (sample: ContactSample) => {
+    setPendingSamples((prev) => {
+      const idx = prev.findIndex((s) => s.angleLabel === sample.angleLabel);
+      const next = [...prev];
+      if (idx >= 0) {
+        next[idx] = sample;
+      } else if (next.length < MAX_CONTACT_SAMPLES) {
+        next.push(sample);
+      } else {
+        next[MAX_CONTACT_SAMPLES - 1] = sample;
+      }
+      setActiveAngle(pickNextAngle(next));
+      return next;
+    });
   };
 
-  const runEnrollAction = async (
-    task: (trimmedName: string, trimmedRelationship: string) => Promise<SavedContact>,
-  ) => {
-    const validated = validateBeforeEnroll();
-    if (!validated) return;
-
+  const handleCapturePendingAngle = async () => {
     setSaving(true);
     setStatus(null);
     soundService.playScanStart();
-
     try {
-      const saved = await task(
-        validated.trimmedName,
-        validated.trimmedRelationship,
+      const sample = await faceRecognitionService.captureSampleFromVideo(
+        getVideoElement(),
+        activeAngle,
       );
-      const updated = await getAllContacts();
-      setContacts(updated);
-      onContactsChange?.(updated.length);
-      setName('');
-      setRelationship('');
-      setConsentGranted(false);
-      const msg = formatTemplate(t.savedSuccessTemplate, { name: saved.name });
-      setStatus({ type: 'success', message: msg });
+      upsertPendingSample(sample);
       soundService.playSuccess();
       speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
     } catch (err) {
-      const errMsg = localizeEnrollError(err);
-      setStatus({ type: 'error', message: errMsg });
+      setStatus({ type: 'error', message: localizeEnrollError(err) });
       soundService.playAlert();
       speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
     } finally {
@@ -150,14 +147,149 @@ export function ContactsModal({
     }
   };
 
-  const handleGalleryFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+  const handlePendingGalleryChange = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
 
-    void runEnrollAction((trimmedName, trimmedRelationship) =>
-      enrollContactFromGallery(file, trimmedName, trimmedRelationship),
-    );
+    setSaving(true);
+    setStatus(null);
+    soundService.playScanStart();
+    try {
+      const sample = await faceRecognitionService.captureSampleFromGallery(
+        file,
+        activeAngle,
+      );
+      upsertPendingSample(sample);
+      soundService.playSuccess();
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+    } catch (err) {
+      setStatus({ type: 'error', message: localizeEnrollError(err) });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveNewContact = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setStatus({ type: 'error', message: t.enterNameFirst });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+      return;
+    }
+
+    if (!consentGranted) {
+      setStatus({ type: 'error', message: t.grantConsentFirst });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+      return;
+    }
+
+    if (pendingSamples.length === 0) {
+      await handleCapturePendingAngle();
+      return;
+    }
+
+    setSaving(true);
+    setStatus(null);
+    try {
+      const saved = await faceRecognitionService.saveContactWithSamples(
+        trimmedName,
+        relationship.trim(),
+        pendingSamples,
+      );
+      const updated = await getAllContacts();
+      setContacts(updated);
+      onContactsChange?.(updated.length);
+      setName('');
+      setRelationship('');
+      setConsentGranted(false);
+      setPendingSamples([]);
+      setActiveAngle('Front');
+      setStatus({
+        type: 'success',
+        message: formatTemplate(t.savedSuccessTemplate, { name: saved.name }),
+      });
+      soundService.playSuccess();
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+    } catch (err) {
+      setStatus({ type: 'error', message: localizeEnrollError(err) });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddAngleFromCamera = async (contact: SavedContact) => {
+    const nextAngle = pickNextAngle(contact.samples);
+    setSaving(true);
+    setStatus(null);
+    soundService.playScanStart();
+    try {
+      const sample = await faceRecognitionService.captureSampleFromVideo(
+        getVideoElement(),
+        nextAngle,
+      );
+      await faceRecognitionService.addSampleToContact(contact, sample);
+      const updated = await getAllContacts();
+      setContacts(updated);
+      onContactsChange?.(updated.length);
+      setStatus({
+        type: 'success',
+        message: `${contact.name}: ${nextAngle} added`,
+      });
+      soundService.playSuccess();
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+    } catch (err) {
+      setStatus({ type: 'error', message: localizeEnrollError(err) });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExistingGalleryChange = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    const targetContact = targetExistingContactRef.current;
+    event.target.value = '';
+    targetExistingContactRef.current = null;
+    if (!file || !targetContact) return;
+
+    const nextAngle = pickNextAngle(targetContact.samples);
+    setSaving(true);
+    setStatus(null);
+    soundService.playScanStart();
+    try {
+      const sample = await faceRecognitionService.captureSampleFromGallery(
+        file,
+        nextAngle,
+      );
+      await faceRecognitionService.addSampleToContact(targetContact, sample);
+      const updated = await getAllContacts();
+      setContacts(updated);
+      onContactsChange?.(updated.length);
+      setStatus({
+        type: 'success',
+        message: `${targetContact.name}: ${nextAngle} added`,
+      });
+      soundService.playSuccess();
+      speechService.vibrate(HAPTIC_PATTERNS.SUCCESS);
+    } catch (err) {
+      setStatus({ type: 'error', message: localizeEnrollError(err) });
+      soundService.playAlert();
+      speechService.vibrate(HAPTIC_PATTERNS.OBSTACLE_WARNING);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleExportBackup = async () => {
@@ -264,8 +396,16 @@ export function ContactsModal({
           ref={galleryInputRef}
           type="file"
           accept="image/*"
-          onChange={handleGalleryFileChange}
+          onChange={(e) => void handlePendingGalleryChange(e)}
           aria-label={cu.chooseGalleryPhoto}
+          className="sr-only"
+        />
+        <input
+          ref={existingGalleryInputRef}
+          type="file"
+          accept="image/*"
+          onChange={(e) => void handleExistingGalleryChange(e)}
+          aria-label="Add angle gallery photo"
           className="sr-only"
         />
         <input
@@ -322,6 +462,76 @@ export function ContactsModal({
             </span>
           </label>
 
+          {/* Multi-angle selector (Front, Left Angle, Right Angle — 1 to 3 photos) */}
+          <div className="mt-3 rounded-xl border-2 border-white/50 bg-neutral-950 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black tracking-wide text-[#FFD60A] sm:text-sm">
+                REFERENCE ANGLES ({pendingSamples.length}/{MAX_CONTACT_SAMPLES})
+              </span>
+              <span className="text-[11px] font-bold text-neutral-300">
+                1–3 photos
+              </span>
+            </div>
+
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {ANGLE_LABELS.map((angle) => {
+                const captured = pendingSamples.some(
+                  (s) => s.angleLabel === angle,
+                );
+                const selected = activeAngle === angle;
+                return (
+                  <button
+                    key={angle}
+                    type="button"
+                    onClick={() => setActiveAngle(angle)}
+                    aria-pressed={selected}
+                    className={`min-h-10 rounded-lg border-2 px-1.5 py-1 text-xs font-black transition-transform active:scale-95 ${
+                      selected
+                        ? 'border-[#FFD60A] bg-[#FFD60A] text-black'
+                        : captured
+                          ? 'border-[#00E676] bg-black text-[#00E676]'
+                          : 'border-white/50 bg-black text-white'
+                    }`}
+                  >
+                    {captured ? `✓ ${angle}` : angle}
+                  </button>
+                );
+              })}
+            </div>
+
+            {pendingSamples.length > 0 && (
+              <div className="mt-2.5 grid grid-cols-3 gap-2">
+                {pendingSamples.map((sample) => (
+                  <div
+                    key={sample.angleLabel}
+                    className="relative flex flex-col items-center rounded-xl border-2 border-[#00E676] bg-black p-1"
+                  >
+                    <img
+                      src={sample.photoBase64}
+                      alt={sample.angleLabel}
+                      className="h-14 w-full rounded-lg object-cover"
+                    />
+                    <span className="mt-1 truncate text-[10px] font-black text-[#00E676]">
+                      {sample.angleLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingSamples((prev) =>
+                          prev.filter((s) => s.angleLabel !== sample.angleLabel),
+                        )
+                      }
+                      aria-label={`Remove ${sample.angleLabel}`}
+                      className="mt-1 inline-flex min-h-7 w-full items-center justify-center rounded-md border border-[#FF3B30] bg-black text-[10px] font-black text-[#FF3B30]"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {status && (
             <div
               role="status"
@@ -345,15 +555,7 @@ export function ContactsModal({
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
-              onClick={() =>
-                void runEnrollAction((trimmedName, trimmedRelationship) =>
-                  enrollContact(
-                    getVideoElement(),
-                    trimmedName,
-                    trimmedRelationship,
-                  ),
-                )
-              }
+              onClick={() => void handleCapturePendingAngle()}
               disabled={saving}
               className="flex min-h-13 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#FFD60A] bg-[#FFD60A] px-3 py-2 text-sm font-black leading-tight text-black active:scale-95 disabled:opacity-60 sm:text-base"
             >
@@ -365,15 +567,16 @@ export function ContactsModal({
               ) : (
                 <Camera className="h-5 w-5 shrink-0" aria-hidden="true" />
               )}
-              <span>{saving ? t.capturing : t.captureAndSave}</span>
+              <span>
+                {saving
+                  ? t.capturing
+                  : `Capture (${activeAngle})`}
+              </span>
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                if (!validateBeforeEnroll()) return;
-                galleryInputRef.current?.click();
-              }}
+              onClick={() => galleryInputRef.current?.click()}
               disabled={saving}
               className="flex min-h-13 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#00E5FF] bg-black px-3 py-2 text-sm font-black leading-tight text-[#00E5FF] active:scale-95 disabled:opacity-60 sm:text-base"
             >
@@ -382,13 +585,30 @@ export function ContactsModal({
             </button>
           </div>
 
+          {pendingSamples.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleSaveNewContact()}
+              disabled={saving}
+              className="mt-2.5 flex min-h-13 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#00E676] bg-[#00E676] px-4 py-2 text-base font-black text-black active:scale-95 disabled:opacity-60"
+            >
+              <Save className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>
+                SAVE CONTACT ({pendingSamples.length}/{MAX_CONTACT_SAMPLES})
+              </span>
+            </button>
+          )}
+
           <div className="mt-2.5 grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => void handleExportBackup()}
               className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border-2 border-white/80 bg-neutral-950 px-2.5 py-1.5 text-xs font-black text-white active:scale-95 sm:text-sm"
             >
-              <Download className="h-4 w-4 shrink-0 text-[#FFD60A]" aria-hidden="true" />
+              <Download
+                className="h-4 w-4 shrink-0 text-[#FFD60A]"
+                aria-hidden="true"
+              />
               <span className="truncate">{cu.exportBackup}</span>
             </button>
             <button
@@ -396,7 +616,10 @@ export function ContactsModal({
               onClick={() => importInputRef.current?.click()}
               className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border-2 border-white/80 bg-neutral-950 px-2.5 py-1.5 text-xs font-black text-white active:scale-95 sm:text-sm"
             >
-              <Upload className="h-4 w-4 shrink-0 text-[#30D158]" aria-hidden="true" />
+              <Upload
+                className="h-4 w-4 shrink-0 text-[#30D158]"
+                aria-hidden="true"
+              />
               <span className="truncate">{cu.importBackup}</span>
             </button>
           </div>
@@ -415,51 +638,106 @@ export function ContactsModal({
               </p>
             ) : (
               <ul className="mt-2 space-y-2">
-                {contacts.map((contact) => (
-                  <li
-                    key={contact.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border-2 border-white bg-neutral-950 px-3 py-2.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      {contact.photoBase64 ? (
-                        <img
-                          src={contact.photoBase64}
-                          alt={contact.name}
-                          className="h-12 w-12 shrink-0 rounded-xl border-2 border-[#FFD60A] object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 border-white/60 bg-black text-white">
-                          <User className="h-6 w-6" aria-hidden="true" />
+                {contacts.map((contact) => {
+                  const samples =
+                    contact.samples.length > 0
+                      ? contact.samples
+                      : contact.photoBase64
+                        ? [
+                            {
+                              photoBase64: contact.photoBase64,
+                              descriptor: contact.descriptor,
+                              angleLabel: 'Front',
+                            },
+                          ]
+                        : [];
+                  const canAddMore = samples.length < MAX_CONTACT_SAMPLES;
+                  const nextAngle = pickNextAngle(samples);
+
+                  return (
+                    <li
+                      key={contact.id}
+                      className="flex flex-col gap-2 rounded-xl border-2 border-white bg-neutral-950 px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          {samples.length > 0 ? (
+                            <div className="flex shrink-0 items-center gap-1">
+                              {samples.map((s) => (
+                                <img
+                                  key={`${contact.id}-${s.angleLabel}`}
+                                  src={s.photoBase64}
+                                  alt={`${contact.name} ${s.angleLabel}`}
+                                  title={s.angleLabel}
+                                  className="h-11 w-11 shrink-0 rounded-lg border-2 border-[#00E676] object-cover"
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-2 border-white/60 bg-black text-white">
+                              <User className="h-6 w-6" aria-hidden="true" />
+                            </div>
+                          )}
+
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate text-base font-black text-white sm:text-lg">
+                                {contact.name}
+                              </p>
+                              {contact.relationship && (
+                                <span className="shrink-0 rounded-md border border-[#00E5FF] bg-black px-1.5 py-0.5 text-[11px] font-black text-[#00E5FF]">
+                                  {contact.relationship}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-bold text-[#30D158]">
+                              {cu.consentDbBadge} • {samples.length}/{MAX_CONTACT_SAMPLES}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(contact)}
+                          aria-label={`${t.deleteBtn} ${contact.name}`}
+                          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 border-[#FF3B30] bg-black px-3 text-xs font-black text-[#FF3B30] active:scale-95 sm:text-sm"
+                        >
+                          <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{t.deleteBtn}</span>
+                        </button>
+                      </div>
+
+                      {canAddMore && (
+                        <div className="grid grid-cols-2 gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleAddAngleFromCamera(contact)}
+                            disabled={saving}
+                            className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border border-[#FFD60A] bg-black px-2 text-xs font-black text-[#FFD60A] active:scale-95 disabled:opacity-60"
+                          >
+                            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">Cam: {nextAngle}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              targetExistingContactRef.current = contact;
+                              existingGalleryInputRef.current?.click();
+                            }}
+                            disabled={saving}
+                            className="inline-flex min-h-10 items-center justify-center gap-1 rounded-lg border border-[#00E5FF] bg-black px-2 text-xs font-black text-[#00E5FF] active:scale-95 disabled:opacity-60"
+                          >
+                            <ImagePlus
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">Gallery: {nextAngle}</span>
+                          </button>
                         </div>
                       )}
-
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="truncate text-base font-black text-white sm:text-lg">
-                            {contact.name}
-                          </p>
-                          {contact.relationship && (
-                            <span className="shrink-0 rounded-md border border-[#00E5FF] bg-black px-1.5 py-0.5 text-[11px] font-black text-[#00E5FF]">
-                              {contact.relationship}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs font-bold text-[#30D158]">
-                          {cu.consentDbBadge}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(contact)}
-                      aria-label={`${t.deleteBtn} ${contact.name}`}
-                      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 border-[#FF3B30] bg-black px-3 text-xs font-black text-[#FF3B30] active:scale-95 sm:text-sm"
-                    >
-                      <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>{t.deleteBtn}</span>
-                    </button>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

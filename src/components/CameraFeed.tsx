@@ -14,6 +14,7 @@ import {
   type LanguageCode,
 } from '../config/appConfig';
 import { getTranslations, translateObjectLabel } from '../i18n/translations';
+import type { DetectedFaceOverlay } from '../services/faceRecognitionService';
 import {
   matchesTargetQuery,
   type DetectedObstacle,
@@ -73,6 +74,7 @@ interface CameraFeedProps {
   steeringDirection?: SteeringDirection | null;
   language: LanguageCode;
   obstacles: DetectedObstacle[];
+  faces?: DetectedFaceOverlay[];
   lanes: Record<Lane, LaneSummary>;
   onCameraChange?: (info: CameraInfo) => void;
   onTorchChange?: (torchOn: boolean) => void;
@@ -217,6 +219,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       steeringDirection = null,
       language,
       obstacles,
+      faces = [],
       lanes,
       onCameraChange,
       onTorchChange,
@@ -1117,6 +1120,54 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           ctx.textBaseline = 'middle';
           ctx.fillText(tagText, pillX + 8, pillY + pillH / 2 + 1);
         }
+
+        // Draw live visual face detection boxes (emerald solid for matched, dashed amber for unmatched).
+        for (const face of faces) {
+          const { originX, originY, width, height } = face.boundingBox;
+          const dx = originX * scale + offsetX;
+          const dy = originY * scale + offsetY;
+          const dw = width * scale;
+          const dh = height * scale;
+
+          const isMatched = Boolean(face.matched && face.name);
+          const boxColor = isMatched ? '#00E676' : '#FFD60A';
+
+          ctx.save();
+          ctx.strokeStyle = boxColor;
+          ctx.lineWidth = isMatched ? 3.5 : 3;
+          if (!isMatched) {
+            ctx.setLineDash([7, 5]);
+          } else {
+            ctx.setLineDash([]);
+          }
+          ctx.strokeRect(dx, dy, dw, dh);
+          ctx.setLineDash([]);
+
+          const relPart =
+            isMatched && face.relationship ? ` (${face.relationship})` : '';
+          const matchPct = Math.round(face.confidence * 100);
+          const labelText = isMatched
+            ? `${face.name}${relPart} • ${matchPct}%`
+            : 'Face Detected';
+
+          ctx.font = '800 12px system-ui, -apple-system, sans-serif';
+          const textWidth = ctx.measureText(labelText).width;
+          const pillW = Math.min(cw - 8, textWidth + 14);
+          const pillH = 22;
+          const pillX = Math.max(4, Math.min(cw - pillW - 4, dx));
+          const pillY = Math.max(4, dy - pillH - 3);
+
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.strokeStyle = boxColor;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(pillX, pillY, pillW, pillH);
+
+          ctx.fillStyle = boxColor;
+          ctx.textBaseline = 'middle';
+          ctx.fillText(labelText, pillX + 7, pillY + pillH / 2 + 1, pillW - 14);
+          ctx.restore();
+        }
       }
 
       // Draw lane clearance score bars (0 to 1) and active collision steering cue.
@@ -1161,6 +1212,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       ctx.restore();
     }, [
       containerSize,
+      faces,
       findTarget,
       lanes,
       language,

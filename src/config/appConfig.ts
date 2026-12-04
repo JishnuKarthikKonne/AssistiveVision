@@ -105,9 +105,14 @@ export const TORCH_CONFIG = {
 } as const;
 
 export const FACE_CONFIG = {
+  landmarkerModelPath: '/models/face_landmarker.task',
   modelPath: '/models/blaze_face_short_range.tflite',
-  minDetectionConfidence: 0.6,
-  cosineThreshold: 0.88,
+  minDetectionConfidence: 0.45,
+  minPresenceConfidence: 0.45,
+  numFaces: 3,
+  cosineThreshold: 0.82,
+  instantConfidenceThreshold: 0.86,
+  faceRadarIntervalMs: 250,
   personRadarCooldownMs: 10000,
 } as const;
 

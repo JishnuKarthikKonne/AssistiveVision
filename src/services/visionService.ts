@@ -583,7 +583,12 @@ export async function identifyPersonWithGemini(
 
   const allContacts = await getAllContacts();
   const referenceContacts = allContacts
-    .filter((c) => c.consentGranted && tryStripBase64(c.photoBase64) !== null)
+    .filter(
+      (c) =>
+        c.consentGranted &&
+        (c.samples.some((s) => tryStripBase64(s.photoBase64) !== null) ||
+          tryStripBase64(c.photoBase64) !== null),
+    )
     .slice(0, 6);
 
   if (referenceContacts.length === 0) {
@@ -597,7 +602,7 @@ export async function identifyPersonWithGemini(
     `You are an assistive face recognition assistant helping a blind user identify saved family or friends.`,
     scriptRule,
     `Respond in 1 crisp natural spoken sentence without filler openings like "Based on the images" or "The photo shows".`,
-    `Compare the person(s) in the Live camera frame against each labeled Reference photo carefully (matching facial structure, glasses, hair, or distinctive features).`,
+    `Compare the person(s) in the Live camera frame against each labeled Reference photo carefully (matching facial structure, glasses, hair, or distinctive features across angles).`,
     `If one or more saved contacts match a person visible in the Live frame, state their name, relationship if provided, and position in frame (left, center, or right).`,
     `If no person in the Live frame confidently matches any saved Reference photo, clearly state in ${targetLang} that none of the saved contacts appear in front of the user.`,
   ].join('\n');
@@ -608,11 +613,25 @@ export async function identifyPersonWithGemini(
   ];
 
   referenceContacts.forEach((contact, idx) => {
-    const cleanRef = tryStripBase64(contact.photoBase64);
-    if (!cleanRef) return;
     const relLabel = contact.relationship ? ` (${contact.relationship})` : '';
-    parts.push({ text: `Reference ${idx + 1}: ${contact.name}${relLabel}` });
-    parts.push({ inlineData: { mimeType: 'image/jpeg', data: cleanRef } });
+    const refSamples =
+      contact.samples.length > 0
+        ? contact.samples
+        : [
+            {
+              photoBase64: contact.photoBase64,
+              descriptor: contact.descriptor,
+              angleLabel: 'Front',
+            },
+          ];
+    refSamples.slice(0, 3).forEach((sample) => {
+      const cleanRef = tryStripBase64(sample.photoBase64);
+      if (!cleanRef) return;
+      parts.push({
+        text: `Reference ${idx + 1}: ${contact.name}${relLabel} [${sample.angleLabel}]`,
+      });
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: cleanRef } });
+    });
   });
 
   parts.push({

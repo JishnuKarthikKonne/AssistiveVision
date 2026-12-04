@@ -1,14 +1,25 @@
 import { STORAGE_KEYS } from '../config/appConfig';
 
+export interface ContactSample {
+  photoBase64: string;
+  descriptor: number[];
+  angleLabel: string;
+}
+
 export interface SavedContactRecord {
   id: string;
   name: string;
   relationship: string;
   photoBase64: string;
   descriptor: number[];
+  samples: ContactSample[];
   consentGranted: boolean;
   createdAt: number;
 }
+
+export const MAX_CONTACT_SAMPLES = 3;
+export const ANGLE_LABELS = ['Front', 'Left Angle', 'Right Angle'] as const;
+export type ContactAngleLabel = (typeof ANGLE_LABELS)[number];
 
 const DB_NAME = 'AssistiveVisionDB';
 const DB_VERSION = 1;
@@ -17,6 +28,26 @@ const STORE_NAME = 'contacts';
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let migratedLegacy = false;
 const memoryFallback = new Map<string, SavedContactRecord>();
+
+function normalizeDescriptor(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v),
+  );
+}
+
+function normalizeSample(raw: unknown, fallbackLabel = 'Front'): ContactSample | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  const photoBase64 = typeof s.photoBase64 === 'string' ? s.photoBase64.trim() : '';
+  const descriptor = normalizeDescriptor(s.descriptor);
+  if (!photoBase64 && descriptor.length === 0) return null;
+  const angleLabel =
+    typeof s.angleLabel === 'string' && s.angleLabel.trim().length > 0
+      ? s.angleLabel.trim()
+      : fallbackLabel;
+  return { photoBase64, descriptor, angleLabel };
+}
 
 function normalizeContactRecord(raw: unknown): SavedContactRecord | null {
   if (!raw || typeof raw !== 'object') {
@@ -28,24 +59,48 @@ function normalizeContactRecord(raw: unknown): SavedContactRecord | null {
     !obj.id.trim() ||
     typeof obj.name !== 'string' ||
     !obj.name.trim() ||
-    obj.consentGranted !== true ||
-    !Array.isArray(obj.descriptor)
+    obj.consentGranted !== true
   ) {
     return null;
   }
 
-  const descriptor = obj.descriptor.filter(
-    (v): v is number => typeof v === 'number' && Number.isFinite(v),
-  );
+  const topDescriptor = normalizeDescriptor(obj.descriptor);
+  const topPhoto =
+    typeof obj.photoBase64 === 'string' ? obj.photoBase64.trim() : '';
 
+  let samples: ContactSample[] = [];
+  if (Array.isArray(obj.samples)) {
+    samples = obj.samples
+      .map((item, idx) =>
+        normalizeSample(item, ANGLE_LABELS[idx] ?? `Angle ${idx + 1}`),
+      )
+      .filter((item): item is ContactSample => item !== null)
+      .slice(0, MAX_CONTACT_SAMPLES);
+  }
+
+  if (samples.length === 0 && (topDescriptor.length > 0 || topPhoto.length > 0)) {
+    samples = [
+      {
+        photoBase64: topPhoto,
+        descriptor: topDescriptor,
+        angleLabel: 'Front',
+      },
+    ];
+  }
+
+  if (samples.length === 0 && !Array.isArray(obj.descriptor)) {
+    return null;
+  }
+
+  const primary = samples[0];
   return {
     id: obj.id.trim(),
     name: obj.name.trim(),
     relationship:
       typeof obj.relationship === 'string' ? obj.relationship.trim() : '',
-    photoBase64:
-      typeof obj.photoBase64 === 'string' ? obj.photoBase64.trim() : '',
-    descriptor,
+    photoBase64: primary?.photoBase64 || topPhoto,
+    descriptor: primary?.descriptor ?? topDescriptor,
+    samples,
     consentGranted: true,
     createdAt:
       typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt)
