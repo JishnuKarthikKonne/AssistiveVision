@@ -601,41 +601,45 @@ class FaceRecognitionService {
       nowMs <= this.lastVideoTimeMs ? this.lastVideoTimeMs + 1 : nowMs;
     this.lastVideoTimeMs = timestampMs;
 
-    if (this.videoMode === 'landmarker' && this.videoLandmarker) {
-      const result = this.videoLandmarker.detectForVideo(source, timestampMs);
-      return (result.faceLandmarks ?? []).map((landmarks) => ({
-        boundingBox: computeBoundingBoxFromLandmarks(
-          landmarks,
-          srcWidth,
-          srcHeight,
-        ),
-        descriptor: extractLandmarkDescriptor(landmarks, srcWidth, srcHeight),
-      }));
-    }
+    try {
+      if (this.videoMode === 'landmarker' && this.videoLandmarker) {
+        const result = this.videoLandmarker.detectForVideo(source, timestampMs);
+        return (result.faceLandmarks ?? []).map((landmarks) => ({
+          boundingBox: computeBoundingBoxFromLandmarks(
+            landmarks,
+            srcWidth,
+            srcHeight,
+          ),
+          descriptor: extractLandmarkDescriptor(landmarks, srcWidth, srcHeight),
+        }));
+      }
 
-    if (this.videoMode === 'detector' && this.videoFallbackDetector) {
-      const detections: Detection[] =
-        this.videoFallbackDetector.detectForVideo(source, timestampMs).detections ??
-        [];
-      return detections
-        .filter((d) => Boolean(d.boundingBox))
-        .map((d) => {
-          const box = d.boundingBox!;
-          return {
-            boundingBox: {
-              originX: box.originX,
-              originY: box.originY,
-              width: box.width,
-              height: box.height,
-            },
-            descriptor: this.extractDescriptorFromBox(
-              source,
-              srcWidth,
-              srcHeight,
-              box,
-            ),
-          };
-        });
+      if (this.videoMode === 'detector' && this.videoFallbackDetector) {
+        const detections: Detection[] =
+          this.videoFallbackDetector.detectForVideo(source, timestampMs)
+            .detections ?? [];
+        return detections
+          .filter((d) => Boolean(d.boundingBox))
+          .map((d) => {
+            const box = d.boundingBox!;
+            return {
+              boundingBox: {
+                originX: box.originX,
+                originY: box.originY,
+                width: box.width,
+                height: box.height,
+              },
+              descriptor: this.extractDescriptorFromBox(
+                source,
+                srcWidth,
+                srcHeight,
+                box,
+              ),
+            };
+          });
+      }
+    } catch {
+      return [];
     }
 
     return [];

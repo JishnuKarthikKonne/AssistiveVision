@@ -361,15 +361,28 @@ class ObstacleService {
       nowMs <= this.lastVideoTimeMs ? this.lastVideoTimeMs + 1 : nowMs;
     this.lastVideoTimeMs = timestampMs;
 
-    const result = this.detector.detectForVideo(video, timestampMs);
-    return this.analyzeDetections(
-      result.detections,
-      video.videoWidth,
-      video.videoHeight,
-      timestampMs,
-      language,
-      findTarget,
-    );
+    try {
+      const result = this.detector.detectForVideo(video, timestampMs);
+      return this.analyzeDetections(
+        result.detections,
+        video.videoWidth,
+        video.videoHeight,
+        timestampMs,
+        language,
+        findTarget,
+      );
+    } catch {
+      return {
+        obstacles: [],
+        lanes: emptyLanes,
+        guidance: t.pathClear,
+        isClear: true,
+        fastApproach: false,
+        alert: null,
+        collisionSteering: null,
+        targetMatch: null,
+      };
+    }
   }
 
   public detectFromCanvas(
@@ -406,32 +419,45 @@ class ObstacleService {
       nowMs <= this.lastVideoTimeMs ? this.lastVideoTimeMs + 1 : nowMs;
     this.lastVideoTimeMs = timestampMs;
 
-    const result = this.detector.detectForVideo(canvas, timestampMs);
-    const scaleX = videoWidth / canvas.width;
-    const scaleY = videoHeight / canvas.height;
-    const scaledDetections: Detection[] = result.detections.map((det) =>
-      det.boundingBox
-        ? {
-            ...det,
-            boundingBox: {
-              ...det.boundingBox,
-              originX: det.boundingBox.originX * scaleX,
-              originY: det.boundingBox.originY * scaleY,
-              width: det.boundingBox.width * scaleX,
-              height: det.boundingBox.height * scaleY,
-            },
-          }
-        : det,
-    );
+    try {
+      const result = this.detector.detectForVideo(canvas, timestampMs);
+      const scaleX = videoWidth / canvas.width;
+      const scaleY = videoHeight / canvas.height;
+      const scaledDetections: Detection[] = result.detections.map((det) =>
+        det.boundingBox
+          ? {
+              ...det,
+              boundingBox: {
+                ...det.boundingBox,
+                originX: det.boundingBox.originX * scaleX,
+                originY: det.boundingBox.originY * scaleY,
+                width: det.boundingBox.width * scaleX,
+                height: det.boundingBox.height * scaleY,
+              },
+            }
+          : det,
+      );
 
-    return this.analyzeDetections(
-      scaledDetections,
-      videoWidth,
-      videoHeight,
-      timestampMs,
-      language,
-      findTarget,
-    );
+      return this.analyzeDetections(
+        scaledDetections,
+        videoWidth,
+        videoHeight,
+        timestampMs,
+        language,
+        findTarget,
+      );
+    } catch {
+      return {
+        obstacles: [],
+        lanes: emptyLanes,
+        guidance: t.pathClear,
+        isClear: true,
+        fastApproach: false,
+        alert: null,
+        collisionSteering: null,
+        targetMatch: null,
+      };
+    }
   }
 
   public analyzeDetections(

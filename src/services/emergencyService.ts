@@ -18,6 +18,7 @@ export interface SosDispatchResult {
   callPlaced: boolean;
   whatsappLaunched: boolean;
   callPermissionGranted: boolean;
+  whatsappAutoSendEnabled?: boolean;
   message: string;
 }
 
@@ -25,6 +26,8 @@ export interface SosPermissionStatus {
   callPhone: boolean;
   sendSms: boolean;
   location: boolean;
+  readPhoneState: boolean;
+  whatsappAutoSend: boolean;
 }
 
 interface EmergencyBridgePlugin {
@@ -39,6 +42,7 @@ interface EmergencyBridgePlugin {
     callPlaced: boolean;
     whatsappLaunched: boolean;
     callPermissionGranted: boolean;
+    whatsappAutoSendEnabled?: boolean;
   }>;
   openEmergencyWhatsapp(options: {
     phone: string;
@@ -46,6 +50,8 @@ interface EmergencyBridgePlugin {
   }): Promise<{
     whatsappLaunched: boolean;
   }>;
+  openAccessibilitySettings(): Promise<{ opened: boolean }>;
+  getEmergencyStatus(): Promise<SosPermissionStatus>;
   getPermissionStatus(): Promise<SosPermissionStatus>;
   requestSosPermissions(): Promise<SosPermissionStatus>;
 }
@@ -181,9 +187,22 @@ export function buildEmergencyMessage(coords: GpsCoordinates | null): string {
 export async function getSosPermissionStatus(): Promise<SosPermissionStatus> {
   if (Capacitor.isNativePlatform()) {
     try {
-      return await EmergencyBridge.getPermissionStatus();
+      const res = await EmergencyBridge.getEmergencyStatus();
+      return {
+        callPhone: Boolean(res.callPhone),
+        sendSms: Boolean(res.sendSms),
+        location: Boolean(res.location),
+        readPhoneState: Boolean(res.readPhoneState),
+        whatsappAutoSend: Boolean(res.whatsappAutoSend),
+      };
     } catch {
-      return { callPhone: false, sendSms: false, location: false };
+      return {
+        callPhone: false,
+        sendSms: false,
+        location: false,
+        readPhoneState: false,
+        whatsappAutoSend: false,
+      };
     }
   }
 
@@ -206,13 +225,38 @@ export async function getSosPermissionStatus(): Promise<SosPermissionStatus> {
     callPhone: false,
     sendSms: false,
     location: locationGranted,
+    readPhoneState: false,
+    whatsappAutoSend: false,
   };
+}
+
+export async function getEmergencyStatus(): Promise<SosPermissionStatus> {
+  return getSosPermissionStatus();
+}
+
+export async function openEmergencyAccessibilitySettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) {
+    return false;
+  }
+  try {
+    const res = await EmergencyBridge.openAccessibilitySettings();
+    return Boolean(res.opened);
+  } catch {
+    return false;
+  }
 }
 
 export async function requestSosPermissions(): Promise<SosPermissionStatus> {
   if (Capacitor.isNativePlatform()) {
     try {
-      return await EmergencyBridge.requestSosPermissions();
+      const res = await EmergencyBridge.requestSosPermissions();
+      return {
+        callPhone: Boolean(res.callPhone),
+        sendSms: Boolean(res.sendSms),
+        location: Boolean(res.location),
+        readPhoneState: Boolean(res.readPhoneState),
+        whatsappAutoSend: Boolean(res.whatsappAutoSend),
+      };
     } catch {
       return getSosPermissionStatus();
     }

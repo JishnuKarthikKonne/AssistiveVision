@@ -14,9 +14,13 @@ import {
   type LanguageCode,
 } from '../config/appConfig';
 import { getTranslations, translateObjectLabel } from '../i18n/translations';
-import type { DetectedFaceOverlay } from '../services/faceRecognitionService';
+import {
+  faceRecognitionService,
+  type DetectedFaceOverlay,
+} from '../services/faceRecognitionService';
 import {
   matchesTargetQuery,
+  obstacleService,
   type DetectedObstacle,
   type Lane,
   type LaneSummary,
@@ -162,11 +166,16 @@ function mapCameraError(
 }
 
 /**
- * Resolves once video.videoWidth > 0 using immediate check, metadata events, and 100ms polling
- * up to 3000ms so the camera never hangs indefinitely.
+ * Resolves once video.loadeddata criteria hold (readyState >= 2, non-zero dimensions, and playing)
+ * using loadeddata/canplay/playing events plus 100ms polling up to 3500ms.
  */
 function waitForVideoDimensions(videoEl: HTMLVideoElement): Promise<boolean> {
-  if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+  if (
+    videoEl.readyState >= 2 &&
+    videoEl.videoWidth > 0 &&
+    videoEl.videoHeight > 0 &&
+    !videoEl.paused
+  ) {
     return Promise.resolve(true);
   }
 
@@ -176,8 +185,10 @@ function waitForVideoDimensions(videoEl: HTMLVideoElement): Promise<boolean> {
     let timeoutId = 0;
 
     const cleanup = () => {
-      videoEl.removeEventListener('loadedmetadata', checkReady);
+      videoEl.onloadeddata = null;
+      videoEl.removeEventListener('loadeddata', checkReady);
       videoEl.removeEventListener('canplay', checkReady);
+      videoEl.removeEventListener('playing', checkReady);
       if (pollId) window.clearInterval(pollId);
       if (timeoutId) window.clearTimeout(timeoutId);
     };
@@ -190,17 +201,32 @@ function waitForVideoDimensions(videoEl: HTMLVideoElement): Promise<boolean> {
     };
 
     const checkReady = () => {
-      if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+      if (videoEl.paused) {
+        void videoEl.play().catch(() => {});
+      }
+      if (
+        videoEl.readyState >= 2 &&
+        videoEl.videoWidth > 0 &&
+        videoEl.videoHeight > 0 &&
+        !videoEl.paused
+      ) {
         finish(true);
       }
     };
 
-    videoEl.addEventListener('loadedmetadata', checkReady);
+    videoEl.onloadeddata = checkReady;
+    videoEl.addEventListener('loadeddata', checkReady);
     videoEl.addEventListener('canplay', checkReady);
+    videoEl.addEventListener('playing', checkReady);
     pollId = window.setInterval(checkReady, 100);
     timeoutId = window.setTimeout(() => {
-      finish(videoEl.videoWidth > 0 && videoEl.videoHeight > 0);
-    }, 3000);
+      finish(
+        videoEl.readyState >= 2 &&
+          videoEl.videoWidth > 0 &&
+          videoEl.videoHeight > 0 &&
+          !videoEl.paused,
+      );
+    }, 3500);
   });
 }
 
@@ -242,6 +268,12 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
     const isAppVisibleRef = useRef<boolean>(
       typeof document === 'undefined' ? true : document.visibilityState === 'visible',
     );
+    const isPausedRef = useRef<boolean>(false);
+    const resumeTimerRef = useRef<number | null>(null);
+    const watchdogTimerRef = useRef<number | null>(null);
+    const webglRecoveryTimerRef = useRef<number | null>(null);
+    const torchIntervalRef = useRef<number | null>(null);
+    const lastProcessedVideoTimeRef = useRef<number>(-1);
     const onVisibilityChangeRef = useRef(onVisibilityChange);
     useEffect(() => {
       onVisibilityChangeRef.current = onVisibilityChange;
@@ -330,44 +362,68 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       [onTorchChange],
     );
 
-    const syncInferenceFrame = useCallback((): InferenceFrame | null => {
-      const video = videoRef.current;
-      if (
-        !video ||
-        video.readyState < 2 ||
-        video.videoWidth <= 0 ||
-        video.videoHeight <= 0
-      ) {
-        return null;
-      }
+    const syncInferenceFrame = useCallback(
+      (advanceInferenceCursor = false): InferenceFrame | null => {
+        const video = videoRef.current;
+        if (
+          isPausedRef.current ||
+          !video ||
+          video.readyState < 2 ||
+          video.videoWidth <= 0 ||
+          video.videoHeight <= 0 ||
+          video.paused
+        ) {
+          return null;
+        }
 
-      let infCanvas = inferenceCanvasRef.current;
-      if (!infCanvas) {
-        infCanvas = document.createElement('canvas');
-        infCanvas.width = 320;
-        infCanvas.height = 240;
-        inferenceCanvasRef.current = infCanvas;
-      }
+        if (advanceInferenceCursor) {
+          if (
+            lastProcessedVideoTimeRef.current >= 0 &&
+            video.currentTime === lastProcessedVideoTimeRef.current
+          ) {
+            return null;
+          }
+          lastProcessedVideoTimeRef.current = video.currentTime;
+        }
 
-      const ctx = infCanvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return null;
+        let infCanvas = inferenceCanvasRef.current;
+        if (!infCanvas) {
+          infCanvas = document.createElement('canvas');
+          infCanvas.width = 320;
+          infCanvas.height = 240;
+          inferenceCanvasRef.current = infCanvas;
+        }
 
-      ctx.drawImage(video, 0, 0, 320, 240);
-      return {
-        canvas: infCanvas,
-        videoWidth: video.videoWidth,
-        videoHeight: video.videoHeight,
-      };
-    }, []);
+        const ctx = infCanvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+
+        ctx.drawImage(video, 0, 0, 320, 240);
+        return {
+          canvas: infCanvas,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+        };
+      },
+      [],
+    );
 
     // Sample average frame luminance every 1.5s using the shared 320x240 inference canvas.
     useEffect(() => {
+      if (torchIntervalRef.current !== null) {
+        window.clearInterval(torchIntervalRef.current);
+        torchIntervalRef.current = null;
+      }
+
       if (cameraStatus !== 'READY') {
         return;
       }
 
       const evaluateTorch = () => {
-        if (!isAppVisibleRef.current || manualTorchOverrideRef.current !== null) {
+        if (
+          isPausedRef.current ||
+          !isAppVisibleRef.current ||
+          manualTorchOverrideRef.current !== null
+        ) {
           return;
         }
 
@@ -379,7 +435,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           return;
         }
 
-        const frame = syncInferenceFrame();
+        const frame = syncInferenceFrame(false);
         const luma = torchService.sampleAverageLuminance(
           frame ? frame.canvas : videoRef.current,
         );
@@ -396,13 +452,16 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       };
 
       evaluateTorch();
-      const intervalId = window.setInterval(
+      torchIntervalRef.current = window.setInterval(
         evaluateTorch,
         TORCH_CONFIG.sampleIntervalMs,
       );
 
       return () => {
-        window.clearInterval(intervalId);
+        if (torchIntervalRef.current !== null) {
+          window.clearInterval(torchIntervalRef.current);
+          torchIntervalRef.current = null;
+        }
       };
     }, [applyTorchState, cameraStatus, isScanning, radarActive, syncInferenceFrame]);
 
@@ -421,13 +480,16 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         onTorchChange?.(false);
       }
       manualTorchOverrideRef.current = null;
+      lastProcessedVideoTimeRef.current = -1;
       if (activeStreamRef.current) {
         for (const track of activeStreamRef.current.getTracks()) {
+          track.onended = null;
           track.stop();
         }
         activeStreamRef.current = null;
       }
       if (videoRef.current) {
+        videoRef.current.onloadeddata = null;
         videoRef.current.srcObject = null;
       }
     }, [onTorchChange]);
@@ -591,8 +653,40 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
                 };
               }
 
-              if (hasDimensions && videoEl.videoWidth > 0) {
+              if (hasDimensions && videoEl.videoWidth > 0 && !videoEl.paused) {
                 const track = stream.getVideoTracks()[0];
+                if (track) {
+                  track.onended = () => {
+                    if (
+                      isPausedRef.current ||
+                      isEffectCancelledRef.current ||
+                      activeStreamRef.current !== stream
+                    ) {
+                      return;
+                    }
+                    if (watchdogTimerRef.current !== null) {
+                      window.clearTimeout(watchdogTimerRef.current);
+                    }
+                    watchdogTimerRef.current = window.setTimeout(() => {
+                      watchdogTimerRef.current = null;
+                      if (
+                        !isPausedRef.current &&
+                        !isEffectCancelledRef.current &&
+                        !startingRef.current
+                      ) {
+                        void startCameraWithFallback({
+                          preferredFacing: facingRef.current,
+                          speakOnError: false,
+                        }).then((rebuilt) => {
+                          if (rebuilt.ready && !isPausedRef.current) {
+                            onVisibilityChangeRef.current?.(true);
+                          }
+                        });
+                      }
+                    }, 500);
+                  };
+                }
+
                 const settings = track?.getSettings();
                 const devices = await refreshDevices(settings?.deviceId);
                 const idx = activeIndexRef.current;
@@ -662,9 +756,98 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         speakOnError: true,
       });
 
-      const maybeAutoRetry = () => {
+      const clearLifecycleTimers = () => {
+        if (resumeTimerRef.current !== null) {
+          window.clearTimeout(resumeTimerRef.current);
+          resumeTimerRef.current = null;
+        }
+        if (watchdogTimerRef.current !== null) {
+          window.clearTimeout(watchdogTimerRef.current);
+          watchdogTimerRef.current = null;
+        }
+        if (webglRecoveryTimerRef.current !== null) {
+          window.clearTimeout(webglRecoveryTimerRef.current);
+          webglRecoveryTimerRef.current = null;
+        }
+        if (torchIntervalRef.current !== null) {
+          window.clearInterval(torchIntervalRef.current);
+          torchIntervalRef.current = null;
+        }
+      };
+
+      const pauseForBackground = () => {
+        isPausedRef.current = true;
+        isAppVisibleRef.current = false;
+        clearLifecycleTimers();
+        onVisibilityChangeRef.current?.(false);
+        stopCurrentStream();
+        updateStatus('STARTING', null);
+        speechService.abortForBackground();
+      };
+
+      const scheduleResumeFromBackground = () => {
+        if (isCancelled || document.visibilityState === 'hidden') {
+          return;
+        }
+        if (!isPausedRef.current && cameraStatusRef.current === 'READY' && activeStreamRef.current) {
+          return;
+        }
+
+        if (resumeTimerRef.current !== null) {
+          window.clearTimeout(resumeTimerRef.current);
+        }
+
+        // Wait 450ms so Android OS finishes releasing camera and mic hardware after a call or app switch.
+        resumeTimerRef.current = window.setTimeout(() => {
+          resumeTimerRef.current = null;
+          if (isCancelled || document.visibilityState === 'hidden') {
+            return;
+          }
+          isPausedRef.current = false;
+          isAppVisibleRef.current = true;
+
+          if (startingRef.current) {
+            return;
+          }
+
+          void startCameraWithFallback({
+            preferredFacing: facingRef.current,
+            isCancelled: () => isCancelled || isPausedRef.current,
+            speakOnError: false,
+          }).then((info) => {
+            if (!isCancelled && !isPausedRef.current && info.ready) {
+              onVisibilityChangeRef.current?.(true);
+            }
+          });
+        }, 450);
+      };
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+          pauseForBackground();
+        } else {
+          scheduleResumeFromBackground();
+        }
+      };
+
+      const handlePageHide = () => {
+        pauseForBackground();
+      };
+
+      const handleWindowFocus = () => {
+        if (document.visibilityState === 'visible') {
+          scheduleResumeFromBackground();
+        }
+      };
+
+      const handleWindowBlur = () => {
+        pauseForBackground();
+      };
+
+      const handlePermissionsGranted = () => {
         if (
           isCancelled ||
+          isPausedRef.current ||
           startingRef.current ||
           cameraStatusRef.current === 'READY'
         ) {
@@ -672,30 +855,46 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         }
         void startCameraWithFallback({
           preferredFacing: facingRef.current,
-          isCancelled: () => isCancelled,
+          isCancelled: () => isCancelled || isPausedRef.current,
           speakOnError: false,
         });
       };
 
-      const handleVisibilityChange = () => {
-        const visible = document.visibilityState === 'visible';
-        isAppVisibleRef.current = visible;
-        onVisibilityChangeRef.current?.(visible);
-        if (visible) {
-          maybeAutoRetry();
-        }
-      };
-
-      const handleWindowFocus = () => {
-        const visible = document.visibilityState === 'visible';
-        isAppVisibleRef.current = visible;
-        onVisibilityChangeRef.current?.(visible);
-        maybeAutoRetry();
-      };
-
-      const handleWindowBlur = () => {
-        isAppVisibleRef.current = false;
+      const handleWebGlContextLost = (event: Event) => {
+        event.preventDefault();
         onVisibilityChangeRef.current?.(false);
+        obstacleService.dispose();
+        faceRecognitionService.dispose();
+
+        if (webglRecoveryTimerRef.current !== null) {
+          window.clearTimeout(webglRecoveryTimerRef.current);
+        }
+        webglRecoveryTimerRef.current = window.setTimeout(() => {
+          webglRecoveryTimerRef.current = null;
+          if (
+            !isCancelled &&
+            !isPausedRef.current &&
+            document.visibilityState === 'visible' &&
+            cameraStatusRef.current === 'READY'
+          ) {
+            onVisibilityChangeRef.current?.(true);
+          }
+        }, 500);
+      };
+
+      const handleWebGlContextRestored = () => {
+        if (webglRecoveryTimerRef.current !== null) {
+          window.clearTimeout(webglRecoveryTimerRef.current);
+          webglRecoveryTimerRef.current = null;
+        }
+        if (
+          !isCancelled &&
+          !isPausedRef.current &&
+          document.visibilityState === 'visible' &&
+          cameraStatusRef.current === 'READY'
+        ) {
+          onVisibilityChangeRef.current?.(true);
+        }
       };
 
       const handleDeviceChange = () => {
@@ -716,9 +915,80 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
         });
       };
 
+      let capAppHandle: { remove: () => Promise<void> } | null = null;
+      const bindCapacitorAppState = async () => {
+        try {
+          const capAppPkg = '@capacitor/app';
+          const mod = (await import(/* @vite-ignore */ capAppPkg).catch(
+            () => null,
+          )) as {
+            App?: {
+              addListener: (
+                eventName: 'appStateChange',
+                cb: (state: { isActive: boolean }) => void,
+              ) => Promise<{ remove: () => Promise<void> }>;
+            };
+          } | null;
+
+          const winCapApp = (
+            window as unknown as {
+              Capacitor?: {
+                Plugins?: {
+                  App?: {
+                    addListener?: (
+                      eventName: 'appStateChange',
+                      cb: (state: { isActive: boolean }) => void,
+                    ) => Promise<{ remove: () => Promise<void> }>;
+                  };
+                };
+              };
+            }
+          ).Capacitor?.Plugins?.App;
+
+          const appPlugin = mod?.App ?? winCapApp;
+          if (appPlugin && typeof appPlugin.addListener === 'function') {
+            const handle = await appPlugin.addListener(
+              'appStateChange',
+              ({ isActive }) => {
+                if (isCancelled) return;
+                if (isActive) {
+                  scheduleResumeFromBackground();
+                } else {
+                  pauseForBackground();
+                }
+              },
+            );
+            if (isCancelled) {
+              await handle.remove().catch(() => {});
+            } else {
+              capAppHandle = handle;
+            }
+          }
+        } catch {
+          // Safe no-op when @capacitor/app is not installed on web builds.
+        }
+      };
+      void bindCapacitorAppState();
+
+      const overlayCanvas = canvasRef.current;
+      overlayCanvas?.addEventListener('webglcontextlost', handleWebGlContextLost);
+      overlayCanvas?.addEventListener(
+        'webglcontextrestored',
+        handleWebGlContextRestored,
+      );
+      document.addEventListener('webglcontextlost', handleWebGlContextLost, true);
+      document.addEventListener(
+        'webglcontextrestored',
+        handleWebGlContextRestored,
+        true,
+      );
+      window.addEventListener('pagehide', handlePageHide);
       window.addEventListener('focus', handleWindowFocus);
       window.addEventListener('blur', handleWindowBlur);
-      window.addEventListener('native-permissions-granted', maybeAutoRetry);
+      window.addEventListener(
+        'native-permissions-granted',
+        handlePermissionsGranted,
+      );
       document.addEventListener('visibilitychange', handleVisibilityChange);
       navigator.mediaDevices?.addEventListener?.(
         'devicechange',
@@ -728,9 +998,33 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       return () => {
         isCancelled = true;
         isEffectCancelledRef.current = true;
+        clearLifecycleTimers();
+        void capAppHandle?.remove().catch(() => {});
+        overlayCanvas?.removeEventListener(
+          'webglcontextlost',
+          handleWebGlContextLost,
+        );
+        overlayCanvas?.removeEventListener(
+          'webglcontextrestored',
+          handleWebGlContextRestored,
+        );
+        document.removeEventListener(
+          'webglcontextlost',
+          handleWebGlContextLost,
+          true,
+        );
+        document.removeEventListener(
+          'webglcontextrestored',
+          handleWebGlContextRestored,
+          true,
+        );
+        window.removeEventListener('pagehide', handlePageHide);
         window.removeEventListener('focus', handleWindowFocus);
         window.removeEventListener('blur', handleWindowBlur);
-        window.removeEventListener('native-permissions-granted', maybeAutoRetry);
+        window.removeEventListener(
+          'native-permissions-granted',
+          handlePermissionsGranted,
+        );
         document.removeEventListener('visibilitychange', handleVisibilityChange);
         navigator.mediaDevices?.removeEventListener?.(
           'devicechange',
@@ -743,6 +1037,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
       refreshDevices,
       startCameraWithFallback,
       stopCurrentStream,
+      updateStatus,
     ]);
 
     useEffect(() => {
@@ -850,7 +1145,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, CameraFeedProps>(
           return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
         },
 
-        getInferenceFrame: () => syncInferenceFrame(),
+        getInferenceFrame: () => syncInferenceFrame(true),
 
         analyzeFrameQuality: (): FrameQualityResult => {
           const video = videoRef.current;

@@ -30,12 +30,14 @@ import {
 import { getFeatureTranslations } from '../i18n/featureTranslations';
 import { formatTemplate, getTranslations } from '../i18n/translations';
 import {
-  getSosPermissionStatus,
+  getEmergencyStatus,
+  openEmergencyAccessibilitySettings,
   requestSosPermissions,
   type SosPermissionStatus,
   type SosPreferences,
 } from '../services/emergencyService';
 import type { ScanHistoryEntry } from '../services/scanHistoryService';
+import { HAPTIC_PATTERNS, speechService } from '../services/speechService';
 import {
   clampDiopter,
   computeOpticalCalibration,
@@ -168,12 +170,26 @@ export function SettingsModal({
   );
 
   useEffect(() => {
-    void getSosPermissionStatus().then(setPermStatus);
+    const refreshStatus = () => {
+      void getEmergencyStatus().then(setPermStatus);
+    };
+    refreshStatus();
+    window.addEventListener('focus', refreshStatus);
+    window.addEventListener('native-permissions-granted', refreshStatus);
+    return () => {
+      window.removeEventListener('focus', refreshStatus);
+      window.removeEventListener('native-permissions-granted', refreshStatus);
+    };
   }, []);
 
   const handleTestSosPermissions = async () => {
     const next = await requestSosPermissions();
     setPermStatus(next);
+  };
+
+  const handleOpenAccessibilitySettings = async () => {
+    speechService.vibrate(HAPTIC_PATTERNS.TAP);
+    await openEmergencyAccessibilitySettings();
   };
 
   useEffect(() => {
@@ -893,33 +909,63 @@ export function SettingsModal({
               ))}
             </div>
 
-            <div className="mt-2.5 rounded-lg border border-white/40 bg-black p-2">
-              <button
-                type="button"
-                onClick={() => void handleTestSosPermissions()}
-                className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF] bg-neutral-950 px-2.5 py-1 text-xs font-black text-[#00E5FF] active:scale-95"
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{sa.testPermissions}</span>
-              </button>
+            <div className="mt-2.5 flex flex-col gap-2 rounded-lg border border-white/40 bg-black p-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleTestSosPermissions()}
+                  className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF] bg-neutral-950 px-2 py-1 text-[11px] font-black text-[#00E5FF] active:scale-95"
+                >
+                  <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{sa.testPermissions}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenAccessibilitySettings()}
+                  className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00E676] bg-neutral-950 px-2 py-1 text-[11px] font-black text-[#00E676] active:scale-95"
+                >
+                  <span className="truncate">{sa.enableWhatsappAutoSend}</span>
+                </button>
+              </div>
               {permStatus && (
-                <div className="mt-2 grid grid-cols-3 gap-1 text-center text-[10px] font-black">
+                <div className="grid grid-cols-2 gap-1.5 text-center text-[10px] font-black">
                   {(
                     [
-                      { label: sa.permCall, ok: permStatus.callPhone },
-                      { label: sa.permSms, ok: permStatus.sendSms },
-                      { label: sa.permLocation, ok: permStatus.location },
+                      {
+                        label: sa.statusBackgroundSms,
+                        ok: permStatus.sendSms,
+                        okText: sa.activeBadge,
+                        offText: sa.needed,
+                      },
+                      {
+                        label: sa.statusDirectCall,
+                        ok: permStatus.callPhone,
+                        okText: sa.activeBadge,
+                        offText: sa.needed,
+                      },
+                      {
+                        label: sa.statusWhatsappAuto,
+                        ok: permStatus.whatsappAutoSend,
+                        okText: sa.activeBadge,
+                        offText: sa.offBadge,
+                      },
+                      {
+                        label: sa.permLocation,
+                        ok: permStatus.location,
+                        okText: sa.granted,
+                        offText: sa.needed,
+                      },
                     ] as const
                   ).map((p) => (
                     <div
                       key={p.label}
-                      className={`truncate rounded border px-1 py-1 ${
+                      className={`truncate rounded border px-1.5 py-1 ${
                         p.ok
                           ? 'border-[#30D158] text-[#30D158]'
                           : 'border-[#FF3B30] text-[#FF3B30]'
                       }`}
                     >
-                      {p.label}: {p.ok ? sa.granted : sa.needed}
+                      {p.label}: {p.ok ? p.okText : p.offText}
                     </div>
                   ))}
                 </div>

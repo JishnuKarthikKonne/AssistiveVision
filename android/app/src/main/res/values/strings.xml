@@ -4,4 +4,6 @@
     <string name="title_activity_main">Assistive Vision</string>
     <string name="package_name">com.assistivevision.companion</string>
     <string name="custom_url_scheme">com.assistivevision.companion</string>
+    <string name="sos_accessibility_service_label">Assistive Vision SOS Auto-Sender</string>
+    <string name="sos_accessibility_service_description">Active ONLY for 15 seconds when Emergency SOS is triggered to click Send in WhatsApp and place your emergency call hands-free.</string>
 </resources>

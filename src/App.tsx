@@ -367,6 +367,7 @@ export function App() {
         rafIdRef.current = null;
       }
       isInferenceBusyRef.current = false;
+      faceCheckInFlightRef.current = false;
     } else {
       resumeRadarLoopRef.current?.();
     }
@@ -416,28 +417,21 @@ export function App() {
             detectCycleCountRef.current += 1;
 
             try {
+              // getInferenceFrame() enforces loadeddata, !paused, and video.currentTime !== lastVideoTime.
               const infFrame = cameraRef.current?.getInferenceFrame();
-              const videoEl = cameraRef.current?.getVideoElement();
 
-              if (infFrame || (videoEl && videoEl.readyState >= 2)) {
+              if (infFrame) {
                 const currentLang = languageRef.current;
                 const ftNow = getFeatureTranslations(currentLang);
                 const activeTarget = findTargetRef.current;
-                const analysis = infFrame
-                  ? obstacleService.detectFromCanvas(
-                      infFrame.canvas,
-                      infFrame.videoWidth,
-                      infFrame.videoHeight,
-                      now,
-                      currentLang,
-                      activeTarget,
-                    )
-                  : obstacleService.detectFrame(
-                      videoEl!,
-                      now,
-                      currentLang,
-                      activeTarget,
-                    );
+                const analysis = obstacleService.detectFromCanvas(
+                  infFrame.canvas,
+                  infFrame.videoWidth,
+                  infFrame.videoHeight,
+                  now,
+                  currentLang,
+                  activeTarget,
+                );
                 setObstacles(analysis.obstacles);
                 setLanes(analysis.lanes);
                 setSteeringDirection(
@@ -540,60 +534,57 @@ export function App() {
                     FACE_CONFIG.faceRadarIntervalMs &&
                   !faceCheckInFlightRef.current
                 ) {
-                  const faceSource = infFrame?.canvas ?? videoEl;
-                  if (faceSource) {
-                    lastFaceDetectTsRef.current = now;
-                    faceCheckInFlightRef.current = true;
-                    void detectAndMatchFaces(
-                      faceSource,
-                      infFrame?.videoWidth,
-                      infFrame?.videoHeight,
-                    )
-                      .then((overlays) => {
-                        if (cancelled) return;
-                        setDetectedFaces(overlays);
+                  lastFaceDetectTsRef.current = now;
+                  faceCheckInFlightRef.current = true;
+                  void detectAndMatchFaces(
+                    infFrame.canvas,
+                    infFrame.videoWidth,
+                    infFrame.videoHeight,
+                  )
+                    .then((overlays) => {
+                      if (cancelled) return;
+                      setDetectedFaces(overlays);
 
-                        const bestMatched = overlays
-                          .filter((f) => f.matched && f.name)
-                          .sort((a, b) => b.confidence - a.confidence)[0];
+                      const bestMatched = overlays
+                        .filter((f) => f.matched && f.name)
+                        .sort((a, b) => b.confidence - a.confidence)[0];
 
-                        if (bestMatched?.name) {
-                          const matchNow = performance.now();
-                          const lastShown =
-                            personCooldownsRef.current.get(bestMatched.name) ?? 0;
-                          if (
-                            lastShown === 0 ||
-                            matchNow - lastShown >=
-                              FACE_CONFIG.personRadarCooldownMs
-                          ) {
-                            personCooldownsRef.current.set(
-                              bestMatched.name,
-                              matchNow,
-                            );
-                            const langNow = languageRef.current;
-                            const dirLocalized = translateFaceDirection(
-                              bestMatched.direction,
-                              langNow,
-                            );
-                            const nameWithRel = bestMatched.relationship
-                              ? `${bestMatched.name} (${bestMatched.relationship})`
-                              : bestMatched.name;
-                            const personalized = formatTemplate(
-                              getTranslations(langNow).announcements
-                                .personDirectionTemplate,
-                              { name: nameWithRel, direction: dirLocalized },
-                            );
-                            setGuidance(personalized);
-                          }
+                      if (bestMatched?.name) {
+                        const matchNow = performance.now();
+                        const lastShown =
+                          personCooldownsRef.current.get(bestMatched.name) ?? 0;
+                        if (
+                          lastShown === 0 ||
+                          matchNow - lastShown >=
+                            FACE_CONFIG.personRadarCooldownMs
+                        ) {
+                          personCooldownsRef.current.set(
+                            bestMatched.name,
+                            matchNow,
+                          );
+                          const langNow = languageRef.current;
+                          const dirLocalized = translateFaceDirection(
+                            bestMatched.direction,
+                            langNow,
+                          );
+                          const nameWithRel = bestMatched.relationship
+                            ? `${bestMatched.name} (${bestMatched.relationship})`
+                            : bestMatched.name;
+                          const personalized = formatTemplate(
+                            getTranslations(langNow).announcements
+                              .personDirectionTemplate,
+                            { name: nameWithRel, direction: dirLocalized },
+                          );
+                          setGuidance(personalized);
                         }
-                      })
-                      .catch(() => {
-                        // Ignore transient face landmarking errors during live loop.
-                      })
-                      .finally(() => {
-                        faceCheckInFlightRef.current = false;
-                      });
-                  }
+                      }
+                    })
+                    .catch(() => {
+                      // Ignore transient face landmarking errors during live loop.
+                    })
+                    .finally(() => {
+                      faceCheckInFlightRef.current = false;
+                    });
                 }
 
                 if (analysis.alert) {
@@ -626,12 +617,26 @@ export function App() {
 
         resumeRadarLoopRef.current = () => {
           if (
-            !cancelled &&
-            isAppActiveRef.current &&
-            rafIdRef.current === null
+            cancelled ||
+            !isAppActiveRef.current ||
+            rafIdRef.current !== null
           ) {
-            rafIdRef.current = requestAnimationFrame(tick);
+            return;
           }
+          void obstacleService
+            .initialize()
+            .then(() => {
+              if (
+                !cancelled &&
+                isAppActiveRef.current &&
+                rafIdRef.current === null
+              ) {
+                rafIdRef.current = requestAnimationFrame(tick);
+              }
+            })
+            .catch(() => {
+              // Ignore transient WebGL/WASM re-init errors on resume.
+            });
         };
 
         if (isAppActiveRef.current) {

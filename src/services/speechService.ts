@@ -878,6 +878,14 @@ class SpeechService {
     this.stopSpeaking();
   }
 
+  /**
+   * Immediately releases microphone and TTS audio focus locks when backgrounded or called.
+   */
+  public abortForBackground(): void {
+    this.stopListening();
+    this.stopSpeaking();
+  }
+
   private clearSafetyTimeout(): void {
     if (this.activeUtteranceTimeout !== null) {
       window.clearTimeout(this.activeUtteranceTimeout);

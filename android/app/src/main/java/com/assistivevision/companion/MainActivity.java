@@ -1,6 +1,7 @@
 package com.assistivevision.companion;
 
 import android.Manifest;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -8,7 +9,9 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.telephony.SmsManager;
+import android.telephony.SubscriptionManager;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
@@ -87,7 +90,8 @@ public class MainActivity extends BridgeActivity {
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.CALL_PHONE,
-            Manifest.permission.SEND_SMS
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_PHONE_STATE
         };
         List<String> missing = new ArrayList<>();
         for (String permission : required) {
@@ -135,9 +139,7 @@ public class MainActivity extends BridgeActivity {
     @CapacitorPlugin(name = "EmergencyBridge")
     public static class EmergencyBridgePlugin extends Plugin {
 
-        @PluginMethod
-        public void getPermissionStatus(PluginCall call) {
-            Context ctx = getContext();
+        private JSObject buildEmergencyStatusObject(Context ctx) {
             boolean callPhone =
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) ==
                 PackageManager.PERMISSION_GRANTED;
@@ -150,12 +152,29 @@ public class MainActivity extends BridgeActivity {
             boolean coarseLocation =
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED;
+            boolean readPhoneState =
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_PHONE_STATE) ==
+                PackageManager.PERMISSION_GRANTED;
+            boolean whatsappAutoSend =
+                SosWhatsappAutoSenderService.isServiceEnabled(ctx);
 
             JSObject ret = new JSObject();
             ret.put("callPhone", callPhone);
             ret.put("sendSms", sendSms);
             ret.put("location", fineLocation || coarseLocation);
-            call.resolve(ret);
+            ret.put("readPhoneState", readPhoneState);
+            ret.put("whatsappAutoSend", whatsappAutoSend);
+            return ret;
+        }
+
+        @PluginMethod
+        public void getPermissionStatus(PluginCall call) {
+            call.resolve(buildEmergencyStatusObject(getContext()));
+        }
+
+        @PluginMethod
+        public void getEmergencyStatus(PluginCall call) {
+            call.resolve(buildEmergencyStatusObject(getContext()));
         }
 
         @PluginMethod
@@ -163,7 +182,24 @@ public class MainActivity extends BridgeActivity {
             if (getActivity() instanceof MainActivity) {
                 ((MainActivity) getActivity()).requestRequiredPermissions();
             }
-            getPermissionStatus(call);
+            call.resolve(buildEmergencyStatusObject(getContext()));
+        }
+
+        @PluginMethod
+        public void openAccessibilitySettings(PluginCall call) {
+            Context launchCtx = getActivity() != null ? getActivity() : getContext();
+            boolean opened = false;
+            try {
+                Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                launchCtx.startActivity(intent);
+                opened = true;
+            } catch (Exception ignored) {
+                opened = false;
+            }
+            JSObject ret = new JSObject();
+            ret.put("opened", opened);
+            call.resolve(ret);
         }
 
         private String normalizeEmergencyPhone(String rawPhone) {
@@ -185,29 +221,85 @@ public class MainActivity extends BridgeActivity {
             return hasPlus ? ("+" + digitsOnly) : digitsOnly;
         }
 
-        private SmsManager resolveSmsManager(Context ctx) {
+        private SmsManager resolveDualSimSmsManager(Context ctx) {
+            int defaultSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                defaultSubId = SubscriptionManager.getDefaultSmsSubscriptionId();
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                SmsManager serviceManager = ctx.getSystemService(SmsManager.class);
-                if (serviceManager != null) {
-                    return serviceManager;
+                SmsManager baseManager = ctx.getSystemService(SmsManager.class);
+                if (
+                    baseManager != null &&
+                    defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                ) {
+                    return baseManager.createForSubscriptionId(defaultSubId);
                 }
+                if (baseManager != null) {
+                    return baseManager;
+                }
+            }
+
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
+                defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            ) {
+                return SmsManager.getSmsManagerForSubscriptionId(defaultSubId);
             }
             return SmsManager.getDefault();
         }
 
-        private Uri buildWhatsappUri(String cleanPhone, String body) {
+        private Uri buildWhatsappSchemeUri(String cleanPhone, String body) {
             String digitsOnly = cleanPhone.replaceAll("[^\\d]", "");
             if (!digitsOnly.isEmpty()) {
                 return Uri.parse(
-                    "https://api.whatsapp.com/send?phone=" +
+                    "whatsapp://send?phone=" +
                     digitsOnly +
                     "&text=" +
                     Uri.encode(body)
                 );
             }
-            return Uri.parse(
-                "https://api.whatsapp.com/send?text=" + Uri.encode(body)
-            );
+            return Uri.parse("whatsapp://send?text=" + Uri.encode(body));
+        }
+
+        private boolean launchForegroundCall(
+            Context ctx,
+            String cleanPhone,
+            boolean callPhoneGranted
+        ) {
+            Context launchCtx = getActivity() != null ? getActivity() : ctx;
+            if (callPhoneGranted) {
+                try {
+                    Intent callIntent = new Intent(
+                        Intent.ACTION_CALL,
+                        Uri.parse("tel:" + cleanPhone)
+                    );
+                    callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    launchCtx.startActivity(callIntent);
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+
+            if (getActivity() != null) {
+                ActivityCompat.requestPermissions(
+                    getActivity(),
+                    new String[] { Manifest.permission.CALL_PHONE },
+                    REQUEST_AV_PERMISSIONS
+                );
+            }
+            try {
+                Intent dialIntent = new Intent(
+                    Intent.ACTION_DIAL,
+                    Uri.parse("tel:" + cleanPhone)
+                );
+                dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                launchCtx.startActivity(dialIntent);
+            } catch (Exception ignored) {
+                // Ignore dialer launch failures.
+            }
+            return false;
         }
 
         @PluginMethod
@@ -229,22 +321,42 @@ public class MainActivity extends BridgeActivity {
             boolean callPhoneGranted =
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) ==
                 PackageManager.PERMISSION_GRANTED;
+            boolean whatsappAutoSendEnabled =
+                SosWhatsappAutoSenderService.isServiceEnabled(ctx);
 
             boolean smsSent = false;
             boolean callPlaced = false;
             boolean whatsappLaunched = false;
 
-            // Step 1: Silent Background SMS via SmsManager while still in foreground.
+            // Step 1 (t = 0ms): Dual-SIM silent background SMS via SmsManager + immutable PendingIntent.
             if (autoSms && sendSmsGranted && !cleanPhone.isEmpty()) {
                 try {
-                    SmsManager smsManager = resolveSmsManager(ctx);
+                    SmsManager smsManager = resolveDualSimSmsManager(ctx);
                     if (smsManager != null) {
                         ArrayList<String> parts = smsManager.divideMessage(smsBody);
+                        ArrayList<PendingIntent> sentIntents = new ArrayList<>(parts.size());
+                        int pendingFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                            ? (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+                            : PendingIntent.FLAG_UPDATE_CURRENT;
+                        for (int i = 0; i < parts.size(); i += 1) {
+                            Intent sentIntent = new Intent(
+                                "com.assistivevision.companion.SMS_SENT"
+                            );
+                            sentIntent.setPackage(ctx.getPackageName());
+                            sentIntents.add(
+                                PendingIntent.getBroadcast(
+                                    ctx,
+                                    i,
+                                    sentIntent,
+                                    pendingFlags
+                                )
+                            );
+                        }
                         smsManager.sendMultipartTextMessage(
                             cleanPhone,
                             null,
                             parts,
-                            null,
+                            sentIntents,
                             null
                         );
                         smsSent = true;
@@ -254,49 +366,25 @@ public class MainActivity extends BridgeActivity {
                 }
             }
 
-            // Step 2: Direct Foreground Call immediately (no delay / no BAL restriction).
-            if (autoCall && !cleanPhone.isEmpty()) {
-                if (callPhoneGranted) {
-                    try {
-                        Intent callIntent = new Intent(
-                            Intent.ACTION_CALL,
-                            Uri.parse("tel:" + cleanPhone)
-                        );
-                        callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        Context launchCtx = getActivity() != null ? getActivity() : ctx;
-                        launchCtx.startActivity(callIntent);
-                        callPlaced = true;
-                    } catch (Exception ignored) {
-                        callPlaced = false;
-                    }
-                } else {
-                    if (getActivity() != null) {
-                        ActivityCompat.requestPermissions(
-                            getActivity(),
-                            new String[] { Manifest.permission.CALL_PHONE },
-                            REQUEST_AV_PERMISSIONS
-                        );
-                    }
-                    try {
-                        Intent dialIntent = new Intent(
-                            Intent.ACTION_DIAL,
-                            Uri.parse("tel:" + cleanPhone)
-                        );
-                        dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        Context launchCtx = getActivity() != null ? getActivity() : ctx;
-                        launchCtx.startActivity(dialIntent);
-                    } catch (Exception ignored) {
-                        // Ignore dialer launch failures.
-                    }
+            // Step 2: If Scoped Accessibility Service is enabled & autoWhatsapp is true,
+            // arm auto-sender for 15s, open whatsapp://send, click Send, and place call from service.
+            if (autoWhatsapp && whatsappAutoSendEnabled && !cleanPhone.isEmpty()) {
+                SosWhatsappAutoSenderService.arm(cleanPhone, autoCall);
+                whatsappLaunched = launchWhatsappIntent(
+                    ctx,
+                    buildWhatsappSchemeUri(cleanPhone, smsBody)
+                );
+                if (!whatsappLaunched) {
+                    SosWhatsappAutoSenderService.disarm();
+                } else if (autoCall && callPhoneGranted) {
+                    callPlaced = true;
                 }
             }
 
-            // Step 3: Only auto-launch WhatsApp when autoCall is false so active calls aren't interrupted.
-            if (autoWhatsapp && !autoCall && !cleanPhone.isEmpty()) {
-                whatsappLaunched = launchWhatsAppIntent(
-                    ctx,
-                    buildWhatsappUri(cleanPhone, smsBody)
-                );
+            // Step 3: If Accessibility Service is NOT enabled (or WhatsApp failed/disabled),
+            // skip WhatsApp UI interruption and place immediate foreground ACTION_CALL.
+            if (!whatsappLaunched && autoCall && !cleanPhone.isEmpty()) {
+                callPlaced = launchForegroundCall(ctx, cleanPhone, callPhoneGranted);
             }
 
             JSObject ret = new JSObject();
@@ -304,6 +392,7 @@ public class MainActivity extends BridgeActivity {
             ret.put("callPlaced", callPlaced);
             ret.put("whatsappLaunched", whatsappLaunched);
             ret.put("callPermissionGranted", callPhoneGranted);
+            ret.put("whatsappAutoSendEnabled", whatsappAutoSendEnabled);
             call.resolve(ret);
         }
 
@@ -315,27 +404,36 @@ public class MainActivity extends BridgeActivity {
                 ? message.trim()
                 : "EMERGENCY: I need assistance.";
 
-            boolean whatsappLaunched = launchWhatsAppIntent(
-                getContext(),
-                buildWhatsappUri(cleanPhone, smsBody)
+            Context ctx = getContext();
+            if (SosWhatsappAutoSenderService.isServiceEnabled(ctx) && !cleanPhone.isEmpty()) {
+                SosWhatsappAutoSenderService.arm(cleanPhone, false);
+            }
+
+            boolean whatsappLaunched = launchWhatsappIntent(
+                ctx,
+                buildWhatsappSchemeUri(cleanPhone, smsBody)
             );
+            if (!whatsappLaunched) {
+                SosWhatsappAutoSenderService.disarm();
+            }
 
             JSObject ret = new JSObject();
             ret.put("whatsappLaunched", whatsappLaunched);
             call.resolve(ret);
         }
 
-        private boolean launchWhatsAppIntent(Context ctx, Uri waUri) {
+        private boolean launchWhatsappIntent(Context ctx, Uri waUri) {
+            Context launchCtx = getActivity() != null ? getActivity() : ctx;
             String[] packages = new String[] { "com.whatsapp", "com.whatsapp.w4b" };
             for (String pkg : packages) {
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW, waUri);
                     intent.setPackage(pkg);
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(intent);
+                    launchCtx.startActivity(intent);
                     return true;
                 } catch (ActivityNotFoundException ignored) {
-                    // Try next package or fallback below.
+                    // Try next WhatsApp package or fallback below.
                 } catch (Exception ignored) {
                     return false;
                 }
@@ -344,7 +442,7 @@ public class MainActivity extends BridgeActivity {
             try {
                 Intent fallbackIntent = new Intent(Intent.ACTION_VIEW, waUri);
                 fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(fallbackIntent);
+                launchCtx.startActivity(fallbackIntent);
                 return true;
             } catch (Exception ignored) {
                 return false;

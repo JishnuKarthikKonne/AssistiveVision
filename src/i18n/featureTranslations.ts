@@ -145,6 +145,12 @@ export interface FeatureTranslations {
     dialerFallbackStatus: string;
     whatsappLaunchedStatus: string;
     whatsappFailedStatus: string;
+    statusBackgroundSms: string;
+    statusDirectCall: string;
+    statusWhatsappAuto: string;
+    enableWhatsappAutoSend: string;
+    activeBadge: string;
+    offBadge: string;
   };
 }
 
@@ -298,6 +304,12 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       dialerFallbackStatus: 'phone permission requested and dialer opened',
       whatsappLaunchedStatus: 'WhatsApp emergency message opened',
       whatsappFailedStatus: 'Could not open WhatsApp emergency message',
+      statusBackgroundSms: 'Background SMS',
+      statusDirectCall: 'Direct Call',
+      statusWhatsappAuto: 'WhatsApp Auto-Send',
+      enableWhatsappAutoSend: 'ENABLE WHATSAPP AUTO-SEND',
+      activeBadge: 'ACTIVE',
+      offBadge: 'OFF',
     },
   },
 
@@ -450,6 +462,12 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       dialerFallbackStatus: 'कॉल अनुमति माँगी गई और डायलर खोला गया',
       whatsappLaunchedStatus: 'WhatsApp आपातकालीन संदेश खोला गया',
       whatsappFailedStatus: 'WhatsApp आपातकालीन संदेश नहीं खुल सका',
+      statusBackgroundSms: 'बैकग्राउंड SMS',
+      statusDirectCall: 'सीधी कॉल',
+      statusWhatsappAuto: 'WhatsApp ऑटो-सेंड',
+      enableWhatsappAutoSend: 'WHATSAPP ऑटो-सेंड चालू करें',
+      activeBadge: 'चालू',
+      offBadge: 'बंद',
     },
   },
 
@@ -602,6 +620,12 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       dialerFallbackStatus: 'அழைப்பு அனுமதி கேட்கப்பட்டு டயலர் திறக்கப்பட்டது',
       whatsappLaunchedStatus: 'WhatsApp அவசர செய்தி திறக்கப்பட்டது',
       whatsappFailedStatus: 'WhatsApp அவசர செய்தியைத் திறக்க முடியவில்லை',
+      statusBackgroundSms: 'பின்னணி SMS',
+      statusDirectCall: 'நேரடி அழைப்பு',
+      statusWhatsappAuto: 'WhatsApp ஆட்டோ-அனுப்பு',
+      enableWhatsappAutoSend: 'WHATSAPP ஆட்டோ-அனுப்பு இயக்கு',
+      activeBadge: 'செயலில்',
+      offBadge: 'ஆஃப்',
     },
   },
 
@@ -754,6 +778,12 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       dialerFallbackStatus: 'కాల్ అనుమతి అడిగి డయలర్ తెరవబడింది',
       whatsappLaunchedStatus: 'WhatsApp అత్యవసర సందేశం తెరవబడింది',
       whatsappFailedStatus: 'WhatsApp అత్యవసర సందేశం తెరవలేకపోయాము',
+      statusBackgroundSms: 'బ్యాక్‌గ్రౌండ్ SMS',
+      statusDirectCall: 'నేరుగా కాల్',
+      statusWhatsappAuto: 'WhatsApp ఆటో-పంపు',
+      enableWhatsappAutoSend: 'WHATSAPP ఆటో-పంపు ఆన్ చేయండి',
+      activeBadge: 'ఆన్',
+      offBadge: 'ఆఫ్',
     },
   },
 
@@ -906,6 +936,12 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       dialerFallbackStatus: 'ಕರೆ ಅನುಮತಿ ಕೇಳಿ ಡಯಲರ್ ತೆರೆಯಲಾಗಿದೆ',
       whatsappLaunchedStatus: 'WhatsApp ತುರ್ತು ಸಂದೇಶ ತೆರೆಯಲಾಗಿದೆ',
       whatsappFailedStatus: 'WhatsApp ತುರ್ತು ಸಂದೇಶ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ',
+      statusBackgroundSms: 'ಹಿನ್ನೆಲೆ SMS',
+      statusDirectCall: 'ನೇರ ಕರೆ',
+      statusWhatsappAuto: 'WhatsApp ಆಟೋ-ಕಳುಹಿಸು',
+      enableWhatsappAutoSend: 'WHATSAPP ಆಟೋ-ಕಳುಹಿಸು ಸಕ್ರಿಯಗೊಳಿಸಿ',
+      activeBadge: 'ಸಕ್ರಿಯ',
+      offBadge: 'ಆಫ್',
     },
   },
 
@@ -1058,6 +1094,12 @@ export const FEATURE_TRANSLATIONS: Record<LanguageCode, FeatureTranslations> = {
       dialerFallbackStatus: 'കോൾ അനുമതി ചോദിച്ച് ഡയലർ തുറന്നു',
       whatsappLaunchedStatus: 'WhatsApp അടിയന്തര സന്ദേശം തുറന്നു',
       whatsappFailedStatus: 'WhatsApp അടിയന്തര സന്ദേശം തുറക്കാനായില്ല',
+      statusBackgroundSms: 'പശ്ചാത്തല SMS',
+      statusDirectCall: 'നേരിട്ടുള്ള കോൾ',
+      statusWhatsappAuto: 'WhatsApp ഓട്ടോ-സെൻഡ്',
+      enableWhatsappAutoSend: 'WHATSAPP ഓട്ടോ-സെൻഡ് ഓണാക്കുക',
+      activeBadge: 'ഓൺ',
+      offBadge: 'ഓഫ്',
     },
   },
 };
